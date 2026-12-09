@@ -26,7 +26,7 @@ export const COMPANY = {
      clipped label and z=16 still shows the office, the surrounding streets and
      the nearby landmarks. */
   mapEmbed:
-    "https://maps.google.com/maps?q=11.043344,76.981991&t=m&z=16&ie=UTF8&output=embed",
+    "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3915.9388820652866!2d76.98178417402085!3d11.043209254218064!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x3ba8fca8ea954ccd%3A0x6d79791fad302083!2sTrend%20Code%20Technology!5e0!3m2!1sen!2sin!4v1796801492119!5m2!1sen!2sin",
 };
 
 export const NAV = [
