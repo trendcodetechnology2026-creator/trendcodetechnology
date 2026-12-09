@@ -229,3 +229,150 @@ export const deleteAdminAd = (id) =>
     method: "DELETE",
   });
 
+// ---------- Finance & Company Expense APIs ----------
+export const getExpenses = () => request("/api/admin/expenses");
+
+export const postExpense = (data) =>
+  request("/api/admin/expenses", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+
+export const putExpense = (id, data) =>
+  request(`/api/admin/expenses/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify(data),
+  });
+
+export const postImportExpenses = (rows) =>
+  request("/api/admin/expenses/import", {
+    method: "POST",
+    body: JSON.stringify({ rows }),
+  });
+
+export const deleteExpense = (id) =>
+  request(`/api/admin/expenses/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ id }),
+  });
+
+// ---------- Staff & Intern Attendance APIs ----------
+export const getAttendanceData = () => request("/api/admin/attendance");
+
+export const postAttendanceMember = (data) =>
+  request("/api/admin/attendance/members", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+
+export const putAttendanceMember = (id, data) =>
+  request(`/api/admin/attendance/members/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify(data),
+  });
+
+export const deleteAttendanceMember = (id) =>
+  request(`/api/admin/attendance/members/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ id }),
+  });
+
+export const postMarkAttendance = (data) =>
+  request("/api/admin/attendance/mark", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+
+// ---------- Employee / Intern Attendance Portal ----------
+const MEMBER_TOKEN_KEY = "tct-member-token";
+const MEMBER_USER_KEY = "tct-member-user";
+
+export function getMemberToken() {
+  try {
+    return localStorage.getItem(MEMBER_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setMemberSession(token, member) {
+  try {
+    localStorage.setItem(MEMBER_TOKEN_KEY, token);
+    if (member) localStorage.setItem(MEMBER_USER_KEY, JSON.stringify(member));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearMemberSession() {
+  try {
+    localStorage.removeItem(MEMBER_TOKEN_KEY);
+    localStorage.removeItem(MEMBER_USER_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getSavedMember() {
+  try {
+    const raw = localStorage.getItem(MEMBER_USER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function memberRequest(path, options = {}) {
+  const token = getMemberToken();
+  const headers = { ...(options.headers || {}) };
+  if (!(options.body instanceof FormData)) {
+    headers["Content-Type"] = headers["Content-Type"] || "application/json";
+  }
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let res;
+  try {
+    res = await fetch(apiUrl(path), {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error("Server took too long to respond. Please try again.");
+    }
+    throw new Error("Cannot reach the server. Please check your connection.");
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export const postMemberLogin = (credentials) =>
+  memberRequest("/api/attendance/login", {
+    method: "POST",
+    body: JSON.stringify(credentials),
+  });
+
+export const getMemberMe = () => memberRequest("/api/attendance/me");
+
+export const postMemberMarkAttendance = (payload) =>
+  memberRequest("/api/attendance/me/mark", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const postMemberLogout = () =>
+  memberRequest("/api/attendance/logout", {
+    method: "POST",
+    body: "{}",
+  });
+

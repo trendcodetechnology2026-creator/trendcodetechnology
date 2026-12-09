@@ -20,6 +20,7 @@ import Tourism from "./pages/Tourism.jsx";
 import Gallery from "./pages/Gallery.jsx";
 import SisterSite from "./pages/SisterSite.jsx";
 import Login from "./pages/Login.jsx";
+import AttendancePortal from "./pages/AttendancePortal.jsx";
 import Admin from "./pages/Admin.jsx";
 import NotFound from "./pages/NotFound.jsx";
 import Seo from "./seo/Seo.jsx";
@@ -77,6 +78,8 @@ export default function App() {
           <Route path="/careers/:track" element={<CareerCategory />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/attendance-login" element={<AttendancePortal />} />
+          <Route path="/attendance" element={<AttendancePortal />} />
           <Route path="/admin" element={<Admin />} />
           <Route path="*" element={<NotFound />} />
         </Routes>

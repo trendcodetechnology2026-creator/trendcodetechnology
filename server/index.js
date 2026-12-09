@@ -9,6 +9,14 @@ import multer from "multer";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { DEFAULT_PUBLIC_SITE_URL, normalizeSiteUrl } from "../shared/site.js";
+import {
+  addMonthsToIsoDate,
+  buildDefaultProbationContent,
+  formatMonthlyCompensationToLpa,
+  formatMonthsLabel,
+  normalizeOfferType,
+  parseMonthsValue,
+} from "../shared/offer.js";
 import { sendWhatsApp, whatsappMode } from "./whatsapp.js";
 
 // load server/.env if present (email notifications). Values already set in
@@ -59,6 +67,10 @@ const FILES = {
   gallery: path.join(DATA_DIR, "gallery.json"),
   offers: path.join(DATA_DIR, "offers.json"),
   ads: path.join(DATA_DIR, "ads.json"),
+  expenses: path.join(DATA_DIR, "expenses.json"),
+  team: path.join(DATA_DIR, "team.json"),
+  attendance: path.join(DATA_DIR, "attendance.json"),
+  memberSessions: path.join(DATA_DIR, "member-sessions.json"),
 };
 // A developer machine can hold the real connection string (server/.env) without
 // its own test submissions landing in the live database: locally the file store
@@ -88,6 +100,10 @@ const MEMORY = {
   gallery: [],
   offers: [],
   ads: [],
+  expenses: [],
+  team: [],
+  attendance: [],
+  memberSessions: [],
   authlog: [],
   sessions: [],
 };
@@ -121,19 +137,46 @@ const uploadGallery = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB limit for photos (handles high-res camera / HEIC files)
   fileFilter: (_req, file, cb) => {
+    const mime = String(file.mimetype || "").toLowerCase();
+    const isSvg = mime.includes("svg") || /\.svg$/i.test(file.originalname || "");
     const isImage =
-      (file.mimetype && file.mimetype.startsWith("image/")) ||
-      (file.mimetype && file.mimetype.includes("heic")) ||
-      (file.mimetype && file.mimetype.includes("heif")) ||
-      /\.(jpg|jpeg|png|webp|gif|svg|heic|heif)$/i.test(file.originalname);
+      !isSvg &&
+      ((mime.startsWith("image/") ||
+        mime.includes("heic") ||
+        mime.includes("heif")) ||
+        /\.(jpg|jpeg|png|webp|gif|heic|heif)$/i.test(file.originalname));
     cb(
       isImage
         ? null
-        : new Error("Only image files (JPG, PNG, WebP, HEIC, GIF, SVG) are allowed."),
+        : new Error("Only raster image files (JPG, PNG, WebP, HEIC, GIF) are allowed."),
       Boolean(isImage)
     );
   },
 });
+
+// Simple per-IP rate limiter for public form submission endpoints
+const PUBLIC_RATE_STORE = new Map();
+function rateLimitPublic(maxHits = 25, windowMs = 15 * 60 * 1000) {
+  return (req, res, next) => {
+    const ip =
+      String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() ||
+      req.ip ||
+      "unknown";
+    const now = Date.now();
+    const entry = PUBLIC_RATE_STORE.get(ip);
+    if (!entry || now > entry.resetAt) {
+      PUBLIC_RATE_STORE.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (entry.count >= maxHits) {
+      return res.status(429).json({
+        error: "Too many submissions from this IP. Please wait a few minutes and try again.",
+      });
+    }
+    entry.count += 1;
+    next();
+  };
+}
 
 // --- MongoDB (optional) ----------------------------------------------------
 // The connection promise is cached on globalThis so every warm serverless
@@ -665,7 +708,7 @@ ${bottomLine}
   }
 }
 
-// ---------- offer sender (HR internship confirmation letter) ----------
+// ---------- offer sender (HR work & internship offer letters) ----------
 function formatOfferDate(d) {
   if (!d) return "";
   try {
@@ -682,22 +725,48 @@ function formatOfferDate(d) {
 }
 
 async function sendOfferLetterEmail({
+  offerType = "intern",
   candidateName,
   candidateEmail,
   salutation,
   role,
   field,
   startDate,
-  endDate,
+  endDate = "",
+  durationMonths = null,
+  probationMonths = 0,
+  probationEndDate = "",
+  probationContent = "",
+  compensation = "",
   refId,
 }) {
   if (!mailer) {
     throw new Error("SMTP mailer is not configured.");
   }
 
+  const kind = normalizeOfferType(offerType);
+  const formattedCompensation = formatMonthlyCompensationToLpa(compensation);
+  const parsedDuration = parseMonthsValue(durationMonths, 0);
+  const durationLabel = parsedDuration > 0 ? formatMonthsLabel(parsedDuration) : "";
+  const parsedProbation = parseMonthsValue(probationMonths, 0);
+  const probationLabel = parsedProbation > 0 ? formatMonthsLabel(parsedProbation) : "No Probation";
+  const resolvedProbationText =
+    String(probationContent || "").trim() ||
+    (parsedProbation > 0
+      ? buildDefaultProbationContent({
+          offerType: kind,
+          probationMonths: parsedProbation,
+          startDateDisplay: startDate,
+          probationEndDateDisplay: probationEndDate,
+        })
+      : "");
+
   const attachments = [];
   const hasLogo = attachMailAsset(attachments, "logo", "tctlogo");
   const hasBanner = attachMailAsset(attachments, "email banner", "tctbanner");
+  const hasWatermark = attachMailAsset(attachments, "watermark", "tct-watermark@asset");
+  const watermarkSrc = hasWatermark ? "cid:tct-watermark@asset" : `${PUBLIC_SITE_URL}/tct-logo.png`;
+  const bodyBgStyle = `padding: 36px 32px 28px; background-color: #ffffff; background-image: url('${watermarkSrc}'); background-repeat: no-repeat; background-position: center center; background-size: 360px auto;`;
 
   const logoHtml = hasLogo
     ? `<img src="cid:tctlogo" alt="Trend Code Technology" style="height: 48px; width: auto; margin-bottom: 12px; display: inline-block;" />`
@@ -707,72 +776,165 @@ async function sendOfferLetterEmail({
     ? `<div style="text-align: center; margin-bottom: 24px;"><img src="cid:tctbanner" alt="Trend Code Technology" style="max-width: 100%; height: auto; border-radius: 8px;" /></div>`
     : "";
 
-  const text = [
-    `Dear ${salutation} ${candidateName},`,
-    "",
-    `We are pleased to confirm your position as a "${role}" at "TREND CODE TECHNOLOGY". Your internship began on ${startDate} to ${endDate} and is currently ongoing.`,
-    "",
-    `During this internship, you are expected to contribute to ${field} tasks, assist in coding and debugging activities, and support project requirements as assigned. This internship is designed to enhance your technical skills and provide valuable hands-on industry experience.`,
-    "",
-    "We appreciate your contribution so far and look forward to your continued dedication and learning.",
-    "",
-    "Reference ID: " + refId,
-    "Position: " + role,
-    "Domain / Field: " + field,
-    "Internship Period: " + startDate + " to " + endDate,
-    "",
-    "Warm regards,",
-    "HR & Talent Operations",
-    "Trend Code Technology",
-    "Ganapathy, Coimbatore — 641006",
-    "+91 93848 47922 · trendcodetechnology2026@gmail.com · https://tctechs.in",
-  ].join("\n");
+  const text =
+    kind === "work"
+      ? [
+          `Dear ${salutation} ${candidateName},`,
+          "",
+          `We are pleased to offer you the full-time position of "${role}" in the ${field} team at "TREND CODE TECHNOLOGY". Your date of joining will be ${startDate}.${
+            formattedCompensation ? ` Your annual compensation package (CTC) will be ${formattedCompensation}.` : ""
+          }`,
+          "",
+          `In this capacity, you are expected to contribute to ${field} deliverables, collaborate with cross-functional teams, maintain high code and quality standards, and fulfill project responsibilities assigned by your reporting manager.`,
+          ...(resolvedProbationText
+            ? [
+                "",
+                `Probation Period (${probationLabel}):`,
+                resolvedProbationText,
+              ]
+            : []),
+          "",
+          "We are delighted to welcome you to TREND CODE TECHNOLOGY and look forward to a mutually rewarding and successful association. Kindly confirm your acceptance of this offer on or before your joining date.",
+          "",
+          "Reference ID: " + refId,
+          "Designation: " + role,
+          "Department / Field: " + field,
+          "Date of Joining: " + startDate,
+          "Probation Period: " + probationLabel + (probationEndDate ? ` (until ${probationEndDate})` : ""),
+          ...(formattedCompensation ? ["Compensation: " + formattedCompensation] : []),
+          "",
+          "Warm regards,",
+          "HR & Talent Operations",
+          "Trend Code Technology",
+          "Ganapathy, Coimbatore — 641006",
+          "+91 93848 47922 · trendcodetechnology2026@gmail.com · https://tctechs.in",
+        ].join("\n")
+      : [
+          `Dear ${salutation} ${candidateName},`,
+          "",
+          `We are pleased to confirm your position as a "${role}" at "TREND CODE TECHNOLOGY"${
+            durationLabel ? ` for a duration of ${durationLabel}` : ""
+          }. Your internship began on ${startDate} to ${endDate} and is currently ongoing.`,
+          "",
+          `During this internship, you are expected to contribute to ${field} tasks, assist in coding and debugging activities, and support project requirements as assigned. This internship is designed to enhance your technical skills and provide valuable hands-on industry experience.`,
+          ...(resolvedProbationText
+            ? [
+                "",
+                `Probation Period (${probationLabel}):`,
+                resolvedProbationText,
+              ]
+            : []),
+          "",
+          "We appreciate your contribution so far and look forward to your continued dedication and learning.",
+          "",
+          "Reference ID: " + refId,
+          "Position: " + role,
+          "Domain / Field: " + field,
+          ...(durationLabel ? ["Duration: " + durationLabel] : []),
+          "Internship Period: " + startDate + " to " + endDate,
+          ...(parsedProbation > 0
+            ? ["Probation Period: " + probationLabel + (probationEndDate ? ` (until ${probationEndDate})` : "")]
+            : []),
+          "",
+          "Warm regards,",
+          "HR & Talent Operations",
+          "Trend Code Technology",
+          "Ganapathy, Coimbatore — 641006",
+          "+91 93848 47922 · trendcodetechnology2026@gmail.com · https://tctechs.in",
+        ].join("\n");
 
-  const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Internship Offer Letter — Trend Code Technology</title>
-</head>
-<body style="margin: 0; padding: 24px 12px; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; color: #1e293b;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 650px; margin: 0 auto; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.08); border: 1px solid #e2e8f0;">
-    <!-- Header -->
-    <tr>
-      <td style="background: linear-gradient(135deg, #0d6efd 0%, #06b6d4 100%); padding: 36px 30px; text-align: center;">
-        ${logoHtml}
-        <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: 800; letter-spacing: 0.5px;">TREND CODE TECHNOLOGY</h1>
-        <p style="margin: 6px 0 0; color: #e0f2fe; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px;">Official Internship Offer & Confirmation</p>
-      </td>
-    </tr>
-    <!-- Letter Meta bar -->
-    <tr>
-      <td style="background: #f8fafc; padding: 14px 30px; border-bottom: 1px solid #e2e8f0;">
-        <table width="100%" cellpadding="0" cellspacing="0">
-          <tr>
-            <td style="font-size: 13px; color: #64748b; font-weight: 600;">
-              Ref: <span style="color: #0f172a; font-family: monospace;">${escapeHtml(refId)}</span>
-            </td>
-            <td align="right" style="font-size: 13px; color: #64748b; font-weight: 600;">
-              Date: <span style="color: #0f172a;">${new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-    <!-- Body Content -->
-    <tr>
-      <td style="padding: 36px 32px 28px;">
-        ${bannerHtml}
-        <p style="font-size: 16px; color: #0f172a; margin: 0 0 20px; font-weight: 700;">
-          Dear ${escapeHtml(salutation)} ${escapeHtml(candidateName)},
+  const headerSubtitle =
+    kind === "work" ? "Official Employment Offer Letter" : "Official Internship Offer & Confirmation";
+  const pageTitle =
+    kind === "work"
+      ? "Offer Letter — Trend Code Technology"
+      : "Internship Offer Letter — Trend Code Technology";
+
+  const bodyHtml =
+    kind === "work"
+      ? `
+        <p style="font-size: 15px; line-height: 1.75; color: #334155; margin: 0 0 18px;">
+          We are pleased to offer you the full-time position of <strong>&ldquo;${escapeHtml(role)}&rdquo;</strong> in the <strong>${escapeHtml(field)}</strong> team at <strong>&ldquo;TREND CODE TECHNOLOGY&rdquo;</strong>. Your date of joining will be <strong>${escapeHtml(startDate)}</strong>.${
+            formattedCompensation
+              ? ` Your annual compensation package (CTC) will be <strong>${escapeHtml(formattedCompensation)}</strong>.`
+              : ""
+          }
         </p>
         <p style="font-size: 15px; line-height: 1.75; color: #334155; margin: 0 0 18px;">
-          We are pleased to confirm your position as a <strong>&ldquo;${escapeHtml(role)}&rdquo;</strong> at <strong>&ldquo;TREND CODE TECHNOLOGY&rdquo;</strong>. Your internship began on <strong>${escapeHtml(startDate)}</strong> to <strong>${escapeHtml(endDate)}</strong> and is currently ongoing.
+          In this capacity, you are expected to contribute to <strong>${escapeHtml(field)}</strong> deliverables, collaborate with cross-functional teams, maintain high code and quality standards, and fulfill project responsibilities assigned by your reporting manager.
+        </p>
+        ${
+          resolvedProbationText
+            ? `<div style="background: #f8fafc; border-left: 4px solid #0284c7; border-radius: 6px; padding: 14px 18px; margin: 0 0 20px;">
+                <div style="font-size: 13px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px;">
+                  Probation Period (${escapeHtml(probationLabel)})
+                </div>
+                <p style="font-size: 14px; line-height: 1.7; color: #334155; margin: 0;">
+                  ${escapeHtml(resolvedProbationText)}
+                </p>
+              </div>`
+            : ""
+        }
+        <p style="font-size: 15px; line-height: 1.75; color: #334155; margin: 0 0 26px;">
+          We are delighted to welcome you to TREND CODE TECHNOLOGY and look forward to a mutually rewarding and successful association. Kindly confirm your acceptance of this offer on or before your joining date.
+        </p>
+
+        <!-- Summary Card -->
+        <table width="100%" cellpadding="0" cellspacing="0" style="background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 12px; margin-bottom: 28px;">
+          <tr>
+            <td style="padding: 16px 20px; border-bottom: 1px solid #e2e8f0;">
+              <span style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.8px;">Designation / Role</span><br>
+              <strong style="font-size: 15px; color: #0f172a;">${escapeHtml(role)}</strong>
+            </td>
+            <td style="padding: 16px 20px; border-bottom: 1px solid #e2e8f0;">
+              <span style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.8px;">Department / Field</span><br>
+              <strong style="font-size: 15px; color: #0f172a;">${escapeHtml(field)}</strong>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 16px 20px;">
+              <span style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.8px;">Date of Joining</span><br>
+              <strong style="font-size: 14px; color: #0f172a;">${escapeHtml(startDate)}</strong>
+            </td>
+            <td style="padding: 16px 20px;">
+              <span style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.8px;">Probation Period</span><br>
+              <strong style="font-size: 14px; color: #0f172a;">${escapeHtml(probationLabel)}${
+                probationEndDate ? ` (until ${escapeHtml(probationEndDate)})` : ""
+              }</strong>
+            </td>
+          </tr>
+          ${
+            formattedCompensation
+              ? `<tr>
+                  <td colspan="2" style="padding: 14px 20px; border-top: 1px solid #e2e8f0;">
+                    <span style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.8px;">Compensation (CTC)</span><br>
+                    <strong style="font-size: 14.5px; color: #0f172a;">${escapeHtml(formattedCompensation)}</strong>
+                  </td>
+                </tr>`
+              : ""
+          }
+        </table>`
+      : `
+        <p style="font-size: 15px; line-height: 1.75; color: #334155; margin: 0 0 18px;">
+          We are pleased to confirm your position as a <strong>&ldquo;${escapeHtml(role)}&rdquo;</strong> at <strong>&ldquo;TREND CODE TECHNOLOGY&rdquo;</strong>${
+            durationLabel ? ` for a duration of <strong>${escapeHtml(durationLabel)}</strong>` : ""
+          }. Your internship began on <strong>${escapeHtml(startDate)}</strong> to <strong>${escapeHtml(endDate)}</strong> and is currently ongoing.
         </p>
         <p style="font-size: 15px; line-height: 1.75; color: #334155; margin: 0 0 18px;">
           During this internship, you are expected to contribute to <strong>${escapeHtml(field)}</strong> tasks, assist in coding and debugging activities, and support project requirements as assigned. This internship is designed to enhance your technical skills and provide valuable hands-on industry experience.
         </p>
+        ${
+          resolvedProbationText
+            ? `<div style="background: #f8fafc; border-left: 4px solid #0284c7; border-radius: 6px; padding: 14px 18px; margin: 0 0 20px;">
+                <div style="font-size: 13px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px;">
+                  Probation Period (${escapeHtml(probationLabel)})
+                </div>
+                <p style="font-size: 14px; line-height: 1.7; color: #334155; margin: 0;">
+                  ${escapeHtml(resolvedProbationText)}
+                </p>
+              </div>`
+            : ""
+        }
         <p style="font-size: 15px; line-height: 1.75; color: #334155; margin: 0 0 26px;">
           We appreciate your contribution so far and look forward to your continued dedication and learning.
         </p>
@@ -792,14 +954,65 @@ async function sendOfferLetterEmail({
           <tr>
             <td style="padding: 16px 20px;">
               <span style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.8px;">Internship Period</span><br>
-              <strong style="font-size: 14px; color: #0f172a;">${escapeHtml(startDate)} &mdash; ${escapeHtml(endDate)}</strong>
+              <strong style="font-size: 14px; color: #0f172a;">${escapeHtml(startDate)} &mdash; ${escapeHtml(endDate)}${
+                durationLabel ? ` (${escapeHtml(durationLabel)})` : ""
+              }</strong>
             </td>
             <td style="padding: 16px 20px;">
-              <span style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.8px;">Status</span><br>
-              <span style="display: inline-block; background: #ecfdf5; color: #059669; font-weight: 700; font-size: 12.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid #a7f3d0;">Active &middot; Ongoing</span>
+              <span style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.8px;">${
+                parsedProbation > 0 ? "Probation Period" : "Status"
+              }</span><br>
+              ${
+                parsedProbation > 0
+                  ? `<strong style="font-size: 14px; color: #0f172a;">${escapeHtml(probationLabel)}${
+                      probationEndDate ? ` (until ${escapeHtml(probationEndDate)})` : ""
+                    }</strong>`
+                  : `<span style="display: inline-block; background: #ecfdf5; color: #059669; font-weight: 700; font-size: 12.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid #a7f3d0;">Active &middot; Ongoing</span>`
+              }
+            </td>
+          </tr>
+        </table>`;
+
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtml(pageTitle)}</title>
+</head>
+<body style="margin: 0; padding: 24px 12px; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; color: #1e293b;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 650px; margin: 0 auto; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.08); border: 1px solid #e2e8f0;">
+    <!-- Header -->
+    <tr>
+      <td style="background: linear-gradient(135deg, #0d6efd 0%, #06b6d4 100%); padding: 36px 30px; text-align: center;">
+        ${logoHtml}
+        <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: 800; letter-spacing: 0.5px;">TREND CODE TECHNOLOGY</h1>
+        <p style="margin: 6px 0 0; color: #e0f2fe; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px;">${escapeHtml(headerSubtitle)}</p>
+      </td>
+    </tr>
+    <!-- Letter Meta bar -->
+    <tr>
+      <td style="background: #f8fafc; padding: 14px 30px; border-bottom: 1px solid #e2e8f0;">
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            <td style="font-size: 13px; color: #64748b; font-weight: 600;">
+              Ref: <span style="color: #0f172a; font-family: monospace;">${escapeHtml(refId)}</span>
+            </td>
+            <td align="right" style="font-size: 13px; color: #64748b; font-weight: 600;">
+              Date: <span style="color: #0f172a;">${new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span>
             </td>
           </tr>
         </table>
+      </td>
+    </tr>
+    <!-- Body Content -->
+    <tr>
+      <td background="${watermarkSrc}" style="${bodyBgStyle}">
+        ${bannerHtml}
+        <p style="font-size: 16px; color: #0f172a; margin: 0 0 20px; font-weight: 700;">
+          Dear ${escapeHtml(salutation)} ${escapeHtml(candidateName)},
+        </p>
+        ${bodyHtml}
 
         <!-- Sign-off Block -->
         <div style="border-top: 1.5px solid #e2e8f0; padding-top: 22px; margin-top: 10px;">
@@ -817,24 +1030,29 @@ async function sendOfferLetterEmail({
     <tr>
       <td style="background-color: #0f172a; padding: 20px 30px; text-align: center; color: #94a3b8; font-size: 12px; line-height: 1.6;">
         &copy; 2026 Trend Code Technology. All Rights Reserved.<br>
-        This is an official computer-generated confirmation letter.
+        This is an official computer-generated ${kind === "work" ? "offer" : "confirmation"} letter.
       </td>
     </tr>
   </table>
 </body>
 </html>`;
 
+  const subject =
+    kind === "work"
+      ? `Official Offer Letter — ${candidateName} | Trend Code Technology`
+      : `Official Internship Offer & Confirmation — ${candidateName} | Trend Code Technology`;
+
   await mailer.sendMail({
     from: `"Trend Code Technology" <${SMTP_USER}>`,
     to: candidateEmail,
     bcc: NOTIFY_EMAIL,
-    subject: `Official Internship Offer & Confirmation — ${candidateName} | Trend Code Technology`,
+    subject,
     text,
     html,
     attachments,
   });
 
-  console.log(`[offer] sent offer letter to ${candidateEmail} for ${candidateName} (${role})`);
+  console.log(`[offer] sent ${kind} offer letter to ${candidateEmail} for ${candidateName} (${role})`);
 }
 
 // ---------- routes ----------
@@ -857,7 +1075,7 @@ app.get("/api/health", requireAdmin, async (req, res) => {
   });
 });
 
-app.post("/api/leads", async (req, res) => {
+app.post("/api/leads", rateLimitPublic(), async (req, res) => {
   const { name, email, phone, service, message } = req.body || {};
   if (!name || !message || (!email && !phone)) {
     return res
@@ -990,7 +1208,7 @@ async function notifyTourEnquiry(en) {
   if (result.ok) console.log(`[tour] WhatsApp alert sent for ${en.name}`);
 }
 
-app.post("/api/tour-enquiries", async (req, res) => {
+app.post("/api/tour-enquiries", rateLimitPublic(), async (req, res) => {
   const {
     name,
     phone,
@@ -1276,7 +1494,7 @@ app.post(
   }
 );
 
-app.post("/api/apply", uploadResume.single("resume"), async (req, res) => {
+app.post("/api/apply", rateLimitPublic(), uploadResume.single("resume"), async (req, res) => {
   const { name, email, phone, position, experience, github, coverLetter } =
     req.body || {};
   if (!name || !email || !position || !experience) {
@@ -1353,10 +1571,19 @@ function contentTypeForResume(name) {
   return "application/octet-stream";
 }
 
+function timingSafeEqualStr(a, b) {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(String(a));
+  const bufB = Buffer.from(String(b));
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 app.get("/api/admin/resume/:file", async (req, res) => {
   const { file } = req.params;
   const { key } = req.query;
-  if (!key || key !== resumeLinkKey(file)) {
+  const expected = resumeLinkKey(file);
+  if (!key || !expected || !timingSafeEqualStr(key, expected)) {
     return res.status(403).json({ error: "Invalid or expired download link." });
   }
   const safe = path.basename(file);
@@ -1627,6 +1854,15 @@ app.post("/api/login", async (req, res) => {
     return res.status(400).json({ error: "Email and password are required." });
   }
 
+  // Enforce lockout BEFORE verifying credentials so brute-force attempts cannot
+  // bypass the rate limit even if they guess the password while locked out.
+  const failures = await recentFailureCount(req);
+  if (failures >= MAX_LOGIN_ATTEMPTS) {
+    return res.status(429).json({
+      error: `Too many failed attempts. Try again after ${LOCKOUT_MINUTES} minutes.`,
+    });
+  }
+
   const DEFAULT_ADMIN_HASH = "$2b$10$YW.hkgNgffM5FKfZrOl1OO1UbHgtDdefkCIapbGLr.fxBT1HVt8V2";
   const ADMIN_USER = (process.env.ADMIN_USER || "admin@trendcode.com").trim();
   const ADMIN_PASS_HASH = process.env.ADMIN_PASS_HASH || DEFAULT_ADMIN_HASH;
@@ -1635,8 +1871,6 @@ app.post("/api/login", async (req, res) => {
   const passOk =
     hasValidAdminHash && bcrypt.compareSync(password, ADMIN_PASS_HASH);
 
-  // Credentials are checked FIRST: the correct password must always open the
-  // dashboard. The lockout below only throttles wrong-password guessing.
   if (email.toLowerCase() === ADMIN_USER.toLowerCase() && passOk) {
     const token = await createSession(req, ADMIN_USER);
     await clearFailedAttempts(req);
@@ -1645,15 +1879,6 @@ app.post("/api/login", async (req, res) => {
       ok: true,
       token,
       user: { name: "TCT Admin", role: "admin" },
-    });
-  }
-
-  const failures = await recentFailureCount(req);
-  if (failures >= MAX_LOGIN_ATTEMPTS) {
-    // Rejected WITHOUT logging a new failure: recording another one here would
-    // push the window forward on every retry, so the lockout would never end.
-    return res.status(429).json({
-      error: `Too many failed attempts. Try again after ${LOCKOUT_MINUTES} minutes.`,
     });
   }
 
@@ -1878,14 +2103,22 @@ app.get("/api/admin/offers", requireAdmin, async (_req, res) => {
 
 app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
   const {
+    offerType = "intern",
     candidateName,
     candidateEmail,
     salutation = "Mr./Ms.",
     role,
     field,
     startDate,
-    endDate,
+    endDate = "",
+    durationMonths = null,
+    probationMonths = 0,
+    probationEndDate = "",
+    probationContent = "",
+    compensation = "",
   } = req.body || {};
+
+  const kind = normalizeOfferType(offerType);
 
   if (!candidateName || !String(candidateName).trim()) {
     return res.status(400).json({ error: "Candidate name is required." });
@@ -1894,10 +2127,13 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
     return res.status(400).json({ error: "A valid candidate email is required." });
   }
   if (!role || !String(role).trim()) {
-    return res.status(400).json({ error: "Internship role is required." });
+    return res.status(400).json({ error: kind === "work" ? "Job role is required." : "Internship role is required." });
   }
-  if (!startDate || !endDate) {
-    return res.status(400).json({ error: "Start date and end date are required." });
+  if (!startDate) {
+    return res.status(400).json({ error: kind === "work" ? "Joining date is required." : "Start date is required." });
+  }
+  if (kind === "intern" && !endDate) {
+    return res.status(400).json({ error: "Start date and end date are required for internship offers." });
   }
 
   const cleanName = String(candidateName).trim().slice(0, 100);
@@ -1906,12 +2142,32 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
   const cleanRole = String(role).trim().slice(0, 120);
   const cleanField = String(field || cleanRole).trim().slice(0, 120);
   const fStart = formatOfferDate(startDate);
-  const fEnd = formatOfferDate(endDate);
+  const fEnd = kind === "intern" ? formatOfferDate(endDate) : "";
 
-  const refId = `TCT/INT/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`;
+  const cleanDurationMonths = kind === "intern" && durationMonths ? Math.max(1, parseMonthsValue(durationMonths, 0)) : null;
+  const cleanProbationMonths = parseMonthsValue(probationMonths, 0);
+  const computedProbEndIso =
+    cleanProbationMonths > 0
+      ? probationEndDate || addMonthsToIsoDate(startDate, cleanProbationMonths)
+      : "";
+  const fProbationEnd = computedProbEndIso ? formatOfferDate(computedProbEndIso) : "";
+  const cleanProbationContent =
+    String(probationContent || "").trim().slice(0, 2000) ||
+    buildDefaultProbationContent({
+      offerType: kind,
+      probationMonths: cleanProbationMonths,
+      startDateDisplay: fStart,
+      probationEndDateDisplay: fProbationEnd,
+    });
+  const cleanCompensation =
+    kind === "work" ? formatMonthlyCompensationToLpa(String(compensation || "").trim().slice(0, 120)) : "";
+
+  const prefix = kind === "work" ? "EMP" : "INT";
+  const refId = `TCT/${prefix}/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`;
 
   try {
     await sendOfferLetterEmail({
+      offerType: kind,
       candidateName: cleanName,
       candidateEmail: cleanEmail,
       salutation: cleanSalutation,
@@ -1919,6 +2175,11 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
       field: cleanField,
       startDate: fStart,
       endDate: fEnd,
+      durationMonths: cleanDurationMonths,
+      probationMonths: cleanProbationMonths,
+      probationEndDate: fProbationEnd,
+      probationContent: cleanProbationContent,
+      compensation: cleanCompensation,
       refId,
     });
   } catch (err) {
@@ -1928,6 +2189,7 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
 
   const record = {
     id: Date.now().toString(),
+    offerType: kind,
     refId,
     candidateName: cleanName,
     candidateEmail: cleanEmail,
@@ -1936,6 +2198,11 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
     field: cleanField,
     startDate: fStart,
     endDate: fEnd,
+    durationMonths: cleanDurationMonths,
+    probationMonths: cleanProbationMonths,
+    probationEndDate: fProbationEnd,
+    probationContent: cleanProbationContent,
+    compensation: cleanCompensation,
     status: "Sent",
     sentBy: req.adminSession?.user || "admin",
     createdAt: new Date().toISOString(),
@@ -1945,7 +2212,7 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
 
   res.status(201).json({
     ok: true,
-    message: `Offer letter successfully sent to ${cleanEmail}!`,
+    message: `${kind === "work" ? "Work" : "Internship"} offer letter successfully sent to ${cleanEmail}!`,
     offer: record,
   });
 });
@@ -2363,6 +2630,793 @@ app.delete("/api/admin/ads/:id?", requireAdmin, async (req, res) => {
     console.error("[ads] delete error:", err);
     res.status(500).json({ error: "Failed to delete advertisement." });
   }
+});
+
+// ---------- Admin: Finance & Company Expenses ----------
+function normalizeExpenseDate(raw) {
+  const str = String(raw || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const d = new Date(str);
+  if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+  return new Date().toISOString().slice(0, 10);
+}
+
+function normalizeExpenseAmount(raw) {
+  const num = Number(String(raw ?? "").replace(/[₹,\s]/g, ""));
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.round(num * 100) / 100;
+}
+
+function sanitizeExpensePayload(body, adminUser, source = "manual") {
+  const title = String(body?.title || "").trim().slice(0, 160);
+  const amount = normalizeExpenseAmount(body?.amount);
+  const date = normalizeExpenseDate(body?.date);
+  const category = String(body?.category || "Miscellaneous").trim().slice(0, 80) || "Miscellaneous";
+  const paymentMode = String(body?.paymentMode || "UPI").trim().slice(0, 50) || "UPI";
+  const vendor = String(body?.vendor || "").trim().slice(0, 120);
+  const notes = String(body?.notes || "").trim().slice(0, 400);
+
+  if (!title) return { error: "Expense title / description is required." };
+  if (amount === null) return { error: "Amount must be a valid number greater than 0." };
+
+  const now = new Date().toISOString();
+  return {
+    record: {
+      id: `exp-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      date,
+      month: date.slice(0, 7),
+      category,
+      title,
+      amount,
+      paymentMode,
+      vendor,
+      notes,
+      source,
+      createdBy: adminUser || "admin",
+      createdAt: now,
+      updatedAt: now,
+    },
+  };
+}
+
+app.get("/api/admin/expenses", requireAdmin, async (_req, res) => {
+  const list = await readList(FILES.expenses);
+  const sorted = [...list].sort((a, b) => {
+    const dCmp = String(b.date || "").localeCompare(String(a.date || ""));
+    if (dCmp !== 0) return dCmp;
+    return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+  });
+  res.json(sorted);
+});
+
+app.post("/api/admin/expenses", requireAdmin, async (req, res) => {
+  const parsed = sanitizeExpensePayload(req.body, req.adminSession?.user, "manual");
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  await appendList(FILES.expenses, parsed.record);
+  res.status(201).json({ ok: true, item: parsed.record });
+});
+
+app.post(
+  "/api/admin/expenses/import",
+  express.json({ limit: "3mb" }),
+  requireAdmin,
+  async (req, res) => {
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    if (!rows.length) {
+      return res.status(400).json({ error: "No expense rows provided to import." });
+    }
+    if (rows.length > 2500) {
+      return res.status(400).json({ error: "Maximum 2,500 rows can be imported in one batch." });
+    }
+
+    const adminUser = req.adminSession?.user || "admin";
+    const imported = [];
+    let skipped = 0;
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const parsed = sanitizeExpensePayload(rows[i], adminUser, "excel-import");
+      if (parsed.error) {
+        skipped += 1;
+        continue;
+      }
+      parsed.record.id = `exp-${Date.now()}-${i}-${Math.floor(100 + Math.random() * 900)}`;
+      imported.push(parsed.record);
+    }
+
+    if (!imported.length) {
+      return res.status(400).json({ error: "No valid expense rows found in the uploaded file." });
+    }
+
+    const existing = await readList(FILES.expenses);
+    await writeList(FILES.expenses, [...imported, ...existing]);
+    res.status(201).json({
+      ok: true,
+      importedCount: imported.length,
+      skippedCount: skipped,
+      items: imported,
+    });
+  }
+);
+
+app.put("/api/admin/expenses/:id", requireAdmin, async (req, res) => {
+  const targetId = String(req.params.id || "").trim();
+  if (!targetId) return res.status(400).json({ error: "Expense ID is required." });
+
+  const list = await readList(FILES.expenses);
+  const idx = list.findIndex((e) => String(e.id || e._id || "").trim() === targetId);
+  if (idx === -1) return res.status(404).json({ error: "Expense record not found." });
+
+  const parsed = sanitizeExpensePayload(req.body, req.adminSession?.user, list[idx].source || "manual");
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+  const updated = {
+    ...list[idx],
+    ...parsed.record,
+    id: list[idx].id,
+    createdAt: list[idx].createdAt || parsed.record.createdAt,
+    updatedAt: new Date().toISOString(),
+  };
+  list[idx] = updated;
+  await writeList(FILES.expenses, list);
+  res.json({ ok: true, item: updated });
+});
+
+app.delete("/api/admin/expenses/:id?", requireAdmin, async (req, res) => {
+  try {
+    const rawId = req.params.id || (req.body && req.body.id) || (req.query && req.query.id);
+    if (!rawId) return res.status(400).json({ error: "Expense ID is required." });
+    const targetId = String(rawId).trim();
+    const list = await readList(FILES.expenses);
+    const next = list.filter((e) => String(e.id || e._id || "").trim() !== targetId);
+    if (next.length === list.length) {
+      return res.status(404).json({ error: "Expense record not found." });
+    }
+    await writeList(FILES.expenses, next);
+    res.json({ ok: true, deleted: targetId, remaining: next.length });
+  } catch (err) {
+    console.error("[expenses] delete error:", err);
+    res.status(500).json({ error: "Failed to delete expense record." });
+  }
+});
+
+// ---------- Admin: Staff & Intern Attendance ----------
+const VALID_ATTENDANCE_STATUSES = new Set(["present", "absent", "half-day", "late", "wfh", "leave"]);
+
+function normalizeMemberType(val) {
+  return String(val || "").trim().toLowerCase() === "intern" ? "intern" : "staff";
+}
+
+function normalizeAttendanceDate(raw) {
+  const str = String(raw || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const d = new Date(str);
+  if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+  return new Date().toISOString().slice(0, 10);
+}
+
+function sanitizeMemberForResponse(m) {
+  if (!m) return null;
+  const { passwordHash, ...rest } = m;
+  return {
+    ...rest,
+    hasLogin: Boolean(m.email && passwordHash),
+  };
+}
+
+function parseTime24ToMinutes(hhmm) {
+  const m = String(hhmm || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return null;
+  }
+  return hh * 60 + mm;
+}
+
+function computeWorkedDuration(checkIn, checkOut) {
+  const inMin = parseTime24ToMinutes(checkIn);
+  const outMin = parseTime24ToMinutes(checkOut);
+  if (inMin === null || outMin === null || outMin <= inMin) {
+    return { workedMinutes: 0, workedDisplay: "" };
+  }
+  const diff = outMin - inMin;
+  const hrs = Math.floor(diff / 60);
+  const mins = diff % 60;
+  return {
+    workedMinutes: diff,
+    workedDisplay: hrs > 0 ? `${hrs}h ${String(mins).padStart(2, "0")}m` : `${mins}m`,
+  };
+}
+
+function formatTime12h(hhmm) {
+  const mins = parseTime24ToMinutes(hhmm);
+  if (mins === null) return String(hhmm || "");
+  const h24 = Math.floor(mins / 60);
+  const mm = mins % 60;
+  const period = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, "0")}:${String(mm).padStart(2, "0")} ${period}`;
+}
+
+function getLocalDateAndTimeIST() {
+  const now = new Date();
+  // Format in Asia/Kolkata consistently for attendance
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+  const get = (t) => parts.find((p) => p.type === t)?.value || "00";
+  const hhNum = Number(get("hour") === "24" ? "0" : get("hour"));
+  const mmNum = Number(get("minute"));
+  const date = `${get("year")}-${get("month")}-${get("day")}`;
+  const time24 = `${String(hhNum).padStart(2, "0")}:${String(mmNum).padStart(2, "0")}`;
+  const weekday = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+  }).format(now);
+  const timeDisplay = now
+    .toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    })
+    .toUpperCase();
+  return {
+    date,
+    month: date.slice(0, 7),
+    time24,
+    timeDisplay,
+    weekday,
+    isSunday: weekday === "Sun",
+    minutesOfDay: hhNum * 60 + mmNum,
+    iso: now.toISOString(),
+  };
+}
+
+let __autoSyncPromise = null;
+async function syncAutoAttendanceRules() {
+  if (__autoSyncPromise) return __autoSyncPromise;
+  __autoSyncPromise = (async () => {
+    const nowInfo = getLocalDateAndTimeIST();
+    const DELAY_CUTOFF = 10 * 60 + 10; // 10:10 AM
+    const AUTO_LOGOUT_CUTOFF = 20 * 60; // 8:00 PM (20:00)
+
+    const [members, records] = await Promise.all([
+      readList(FILES.team),
+      readList(FILES.attendance),
+    ]);
+
+    let changed = false;
+    const nextRecords = [...records];
+    const todayMap = new Map();
+    nextRecords.forEach((r, idx) => {
+      if (r.date === nowInfo.date) {
+        todayMap.set(r.memberId, idx);
+      }
+    });
+
+    // 1) After 10:10 AM (Mon–Sat): auto-mark active members who have not logged in yet as Delay
+    if (!nowInfo.isSunday && nowInfo.minutesOfDay > DELAY_CUTOFF) {
+      for (const m of members) {
+        if (m.active === false) continue;
+        if (!todayMap.has(m.id)) {
+          const autoRec = {
+            id: `att-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+            date: nowInfo.date,
+            month: nowInfo.month,
+            memberId: m.id,
+            status: "late",
+            isDelay: true,
+            isEarlyLogout: false,
+            missedLogout: false,
+            autoMarked: true,
+            checkIn: "",
+            checkInDisplay: "",
+            checkOut: "",
+            checkOutDisplay: "",
+            workedMinutes: 0,
+            workedDisplay: "",
+            note: "Auto-marked Delay (not logged in by 10:10 AM)",
+            markedBy: "auto-rule",
+            createdAt: nowInfo.iso,
+            updatedAt: nowInfo.iso,
+          };
+          nextRecords.unshift(autoRec);
+          changed = true;
+        }
+      }
+    }
+
+    // 2) After 8:00 PM (20:00): automatically log out active/logged-in members who didn't tap Logout
+    if (nowInfo.minutesOfDay >= AUTO_LOGOUT_CUTOFF) {
+      for (let i = 0; i < nextRecords.length; i += 1) {
+        const r = nextRecords[i];
+        if (r.date !== nowInfo.date) continue;
+        const isWorkingStatus = r.status === "present" || r.status === "late" || r.status === "wfh" || r.status === "half-day";
+        if (isWorkingStatus && !r.checkOut) {
+          const autoOut24 = "20:00";
+          const autoOutDisplay = "08:00 PM";
+          const { workedMinutes, workedDisplay } = computeWorkedDuration(r.checkIn, autoOut24);
+          nextRecords[i] = {
+            ...r,
+            checkOut: autoOut24,
+            checkOutDisplay: autoOutDisplay,
+            workedMinutes,
+            workedDisplay,
+            autoLogout: true,
+            missedLogout: false,
+            isEarlyLogout: false,
+            note: r.note
+              ? `${r.note} · Auto-logged out at 08:00 PM`
+              : "Auto-logged out at 08:00 PM",
+            updatedAt: nowInfo.iso,
+          };
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      await writeList(FILES.attendance, nextRecords);
+    }
+    return { members, records: nextRecords, nowInfo };
+  })();
+
+  try {
+    return await __autoSyncPromise;
+  } finally {
+    __autoSyncPromise = null;
+  }
+}
+
+if (!IS_SERVERLESS) {
+  setInterval(() => {
+    syncAutoAttendanceRules().catch(() => {});
+  }, 60 * 1000);
+}
+
+app.get("/api/admin/attendance", requireAdmin, async (_req, res) => {
+  const { members, records } = await syncAutoAttendanceRules();
+  const sortedMembers = [...members]
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")))
+    .map(sanitizeMemberForResponse);
+  const sortedRecords = [...records].sort((a, b) =>
+    String(b.date || "").localeCompare(String(a.date || ""))
+  );
+  res.json({ members: sortedMembers, records: sortedRecords });
+});
+
+app.post("/api/admin/attendance/members", requireAdmin, async (req, res) => {
+  const name = String(req.body?.name || "").trim().slice(0, 100);
+  if (!name) return res.status(400).json({ error: "Member name is required." });
+
+  const type = normalizeMemberType(req.body?.type);
+  const role = String(req.body?.role || "").trim().slice(0, 100);
+  const department = String(req.body?.department || "").trim().slice(0, 80);
+  const phone = String(req.body?.phone || "").trim().slice(0, 30);
+  const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 120);
+  const password = String(req.body?.password || "");
+  const shift = String(req.body?.shift || "10:00 AM – 06:00 PM").trim().slice(0, 60);
+
+  if (email && !VALID_EMAIL.test(email)) {
+    return res.status(400).json({ error: "Please enter a valid email address." });
+  }
+  if (password && password.length < 4) {
+    return res.status(400).json({ error: "Password must be at least 4 characters." });
+  }
+
+  const existing = await readList(FILES.team);
+  if (email && existing.some((m) => String(m.email || "").toLowerCase() === email)) {
+    return res.status(409).json({ error: "Another member already uses this login email." });
+  }
+
+  const now = new Date().toISOString();
+  const item = {
+    id: `mem-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    name,
+    type,
+    role: role || (type === "intern" ? "Intern" : "Team Member"),
+    department,
+    phone,
+    email,
+    passwordHash: password ? bcrypt.hashSync(password, 10) : "",
+    shift,
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await appendList(FILES.team, item);
+  res.status(201).json({ ok: true, item: sanitizeMemberForResponse(item) });
+});
+
+app.put("/api/admin/attendance/members/:id", requireAdmin, async (req, res) => {
+  const targetId = String(req.params.id || "").trim();
+  if (!targetId) return res.status(400).json({ error: "Member ID is required." });
+
+  const list = await readList(FILES.team);
+  const idx = list.findIndex((m) => String(m.id || m._id || "").trim() === targetId);
+  if (idx === -1) return res.status(404).json({ error: "Member not found." });
+
+  const name = String(req.body?.name || list[idx].name || "").trim().slice(0, 100);
+  if (!name) return res.status(400).json({ error: "Member name is required." });
+
+  const nextEmail =
+    req.body?.email !== undefined
+      ? String(req.body.email).trim().toLowerCase().slice(0, 120)
+      : list[idx].email;
+  if (nextEmail && !VALID_EMAIL.test(nextEmail)) {
+    return res.status(400).json({ error: "Please enter a valid email address." });
+  }
+  if (
+    nextEmail &&
+    list.some((m, i) => i !== idx && String(m.email || "").toLowerCase() === nextEmail)
+  ) {
+    return res.status(409).json({ error: "Another member already uses this login email." });
+  }
+
+  const nextPass = String(req.body?.password || "");
+  if (nextPass && nextPass.length < 4) {
+    return res.status(400).json({ error: "Password must be at least 4 characters." });
+  }
+
+  const updated = {
+    ...list[idx],
+    name,
+    type: req.body?.type !== undefined ? normalizeMemberType(req.body.type) : list[idx].type,
+    role: req.body?.role !== undefined ? String(req.body.role).trim().slice(0, 100) : list[idx].role,
+    department: req.body?.department !== undefined ? String(req.body.department).trim().slice(0, 80) : list[idx].department,
+    phone: req.body?.phone !== undefined ? String(req.body.phone).trim().slice(0, 30) : list[idx].phone,
+    email: nextEmail,
+    passwordHash: nextPass ? bcrypt.hashSync(nextPass, 10) : list[idx].passwordHash || "",
+    shift: req.body?.shift !== undefined ? String(req.body.shift).trim().slice(0, 60) : list[idx].shift,
+    active: req.body?.active !== undefined ? Boolean(req.body.active) : list[idx].active !== false,
+    updatedAt: new Date().toISOString(),
+  };
+
+  list[idx] = updated;
+  await writeList(FILES.team, list);
+  res.json({ ok: true, item: sanitizeMemberForResponse(updated) });
+});
+
+app.delete("/api/admin/attendance/members/:id?", requireAdmin, async (req, res) => {
+  const targetId = String(req.params.id || req.body?.id || req.query?.id || "").trim();
+  if (!targetId) return res.status(400).json({ error: "Member ID is required." });
+
+  const list = await readList(FILES.team);
+  const next = list.filter((m) => String(m.id || m._id || "").trim() !== targetId);
+  if (next.length === list.length) {
+    return res.status(404).json({ error: "Member not found." });
+  }
+  await writeList(FILES.team, next);
+
+  // Also clean up attendance records for the deleted member
+  const records = await readList(FILES.attendance);
+  const nextRecords = records.filter((r) => String(r.memberId || "").trim() !== targetId);
+  if (nextRecords.length !== records.length) {
+    await writeList(FILES.attendance, nextRecords);
+  }
+  res.json({ ok: true, deleted: targetId });
+});
+
+app.post("/api/admin/attendance/mark", requireAdmin, async (req, res) => {
+  const date = normalizeAttendanceDate(req.body?.date);
+  const month = date.slice(0, 7);
+  const rawEntries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+  if (!rawEntries.length) {
+    return res.status(400).json({ error: "No attendance entries provided." });
+  }
+
+  const adminUser = req.adminSession?.user || "admin";
+  const now = new Date().toISOString();
+  const existing = await readList(FILES.attendance);
+  const map = new Map(existing.map((r) => [`${r.date}::${r.memberId}`, r]));
+
+  const savedItems = [];
+  for (const entry of rawEntries) {
+    const memberId = String(entry?.memberId || "").trim();
+    const rawStatus = String(entry?.status || "").trim().toLowerCase();
+    if (!memberId || !VALID_ATTENDANCE_STATUSES.has(rawStatus)) continue;
+
+    const key = `${date}::${memberId}`;
+    const prev = map.get(key);
+    const checkIn = String(entry?.checkIn || "").trim().slice(0, 16);
+    const checkOut = String(entry?.checkOut || "").trim().slice(0, 16);
+    const inMin = parseTime24ToMinutes(checkIn);
+    const outMin = parseTime24ToMinutes(checkOut);
+    const { workedMinutes, workedDisplay } = computeWorkedDuration(checkIn, checkOut);
+    const isDelay = rawStatus === "late" || (inMin !== null && inMin > 10 * 60 + 10);
+    const isEarlyLogout = outMin !== null && outMin < 17 * 60 + 50;
+
+    const rec = {
+      id: prev?.id || `att-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      date,
+      month,
+      memberId,
+      status: rawStatus,
+      isDelay,
+      isEarlyLogout,
+      checkIn,
+      checkInDisplay: checkIn ? formatTime12h(checkIn) : "",
+      checkOut,
+      checkOutDisplay: checkOut ? formatTime12h(checkOut) : "",
+      workedMinutes,
+      workedDisplay,
+      note: String(entry?.note || "").trim().slice(0, 200),
+      markedBy: adminUser,
+      createdAt: prev?.createdAt || now,
+      updatedAt: now,
+    };
+    map.set(key, rec);
+    savedItems.push(rec);
+  }
+
+  if (!savedItems.length) {
+    return res.status(400).json({ error: "No valid attendance entries to save." });
+  }
+
+  const merged = Array.from(map.values()).sort((a, b) =>
+    String(b.date || "").localeCompare(String(a.date || ""))
+  );
+  await writeList(FILES.attendance, merged);
+  res.json({ ok: true, date, savedCount: savedItems.length, records: merged });
+});
+
+// ---------- Employee / Intern Attendance Self-Service Portal ----------
+const MEMBER_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function getMemberSession(token) {
+  if (!token) return null;
+  const list = await readList(FILES.memberSessions);
+  const now = Date.now();
+  const match = list.find((s) => s.token === token && s.expiresAt > now);
+  return match || null;
+}
+
+async function requireMember(req, res, next) {
+  try {
+    const header = req.headers.authorization || "";
+    const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+    const session = await getMemberSession(token);
+    if (!session) {
+      return res.status(401).json({ error: "Session expired. Please sign in again." });
+    }
+    const team = await readList(FILES.team);
+    const member = team.find((m) => m.id === session.memberId && m.active !== false);
+    if (!member) {
+      return res.status(401).json({ error: "Account not found or inactive." });
+    }
+    req.memberSession = session;
+    req.member = sanitizeMemberForResponse(member);
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+app.post("/api/attendance/login", rateLimitPublic(25, 15 * 60 * 1000), async (req, res) => {
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const password = String(req.body?.password || "");
+  if (!email || !password) {
+    return res.status(400).json({ error: "Email and password are required." });
+  }
+
+  const team = await readList(FILES.team);
+  const member = team.find(
+    (m) => m.active !== false && String(m.email || "").toLowerCase() === email && m.passwordHash
+  );
+  if (!member || !bcrypt.compareSync(password, member.passwordHash)) {
+    return res.status(401).json({ error: "Invalid email or password." });
+  }
+
+  const token = `mem_${crypto.randomBytes(24).toString("hex")}`;
+  const nowInfo = getLocalDateAndTimeIST();
+  const session = {
+    token,
+    memberId: member.id,
+    loginAt: nowInfo.iso,
+    loginTimeDisplay: nowInfo.timeDisplay,
+    expiresAt: Date.now() + MEMBER_SESSION_TTL_MS,
+  };
+
+  const existing = await readList(FILES.memberSessions);
+  const pruned = existing.filter((s) => s.expiresAt > Date.now());
+  pruned.unshift(session);
+  await writeList(FILES.memberSessions, pruned.slice(0, 500));
+
+  res.json({
+    ok: true,
+    message: "Login Successful!",
+    token,
+    loginAt: session.loginAt,
+    loginTimeDisplay: session.loginTimeDisplay,
+    member: sanitizeMemberForResponse(member),
+  });
+});
+
+app.post("/api/attendance/logout", async (req, res) => {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  if (token) {
+    const list = await readList(FILES.memberSessions);
+    await writeList(
+      FILES.memberSessions,
+      list.filter((s) => s.token !== token)
+    );
+  }
+  res.json({ ok: true });
+});
+
+app.get("/api/attendance/me", requireMember, async (req, res) => {
+  const { records: all, nowInfo } = await syncAutoAttendanceRules();
+  const history = all
+    .filter((r) => r.memberId === req.member.id)
+    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const todayRecord = history.find((r) => r.date === nowInfo.date) || null;
+  res.json({
+    ok: true,
+    member: req.member,
+    loginAt: req.memberSession.loginAt,
+    loginTimeDisplay: req.memberSession.loginTimeDisplay,
+    todayDate: nowInfo.date,
+    todayRecord,
+    history: history.slice(0, 60),
+  });
+});
+
+app.post("/api/attendance/me/mark", requireMember, async (req, res) => {
+  const action = String(req.body?.action || "").trim().toLowerCase();
+  const note = String(req.body?.note || "").trim().slice(0, 200);
+  if (!["login", "leave", "half-day", "checkout"].includes(action)) {
+    return res.status(400).json({ error: "Invalid attendance action." });
+  }
+
+  const nowInfo = getLocalDateAndTimeIST();
+  const existing = await readList(FILES.attendance);
+  const idx = existing.findIndex(
+    (r) => r.date === nowInfo.date && r.memberId === req.member.id
+  );
+  const prev = idx >= 0 ? existing[idx] : null;
+  const alreadyCheckedIn = Boolean(prev && !prev.autoMarked && prev.checkIn);
+
+  let nextRecord;
+  let message;
+
+  // Shift rules: Login 10:00 AM (Delay after 10:10 AM), Logout 6:00 PM (Early Logout before 5:50 PM)
+  const DELAY_CUTOFF_MINUTES = 10 * 60 + 10; // 10:10 AM
+  const EARLY_LOGOUT_CUTOFF_MINUTES = 17 * 60 + 50; // 5:50 PM
+
+  if (action === "login") {
+    const isDelayed = prev ? Boolean(prev.isDelay || prev.status === "late") : nowInfo.minutesOfDay > DELAY_CUTOFF_MINUTES;
+    const status = prev && (prev.status === "present" || prev.status === "late") ? prev.status : isDelayed ? "late" : "present";
+    const checkIn24 = prev?.checkIn || nowInfo.time24;
+    const checkInDisplay = formatTime12h(checkIn24);
+    nextRecord = {
+      id: prev?.id || `att-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      date: nowInfo.date,
+      month: nowInfo.month,
+      memberId: req.member.id,
+      status,
+      isDelay: status === "late",
+      autoMarked: false,
+      checkIn: checkIn24,
+      checkInDisplay,
+      checkOut: prev?.checkOut || "",
+      checkOutDisplay: prev?.checkOut ? formatTime12h(prev.checkOut) : "",
+      isEarlyLogout: Boolean(prev?.isEarlyLogout),
+      missedLogout: Boolean(prev?.missedLogout),
+      note:
+        note ||
+        (prev && !prev.autoMarked ? prev.note : "") ||
+        (status === "late"
+          ? `Delay Login at ${checkInDisplay} (after 10:10 AM)`
+          : `On-Time Login at ${checkInDisplay}`),
+      portalLoginAt: prev?.portalLoginAt || nowInfo.iso,
+      markedBy: "self-portal",
+      createdAt: prev?.createdAt || nowInfo.iso,
+      updatedAt: nowInfo.iso,
+    };
+    message =
+      status === "late"
+        ? `Checked in at ${checkInDisplay} — Marked as Delay (after 10:10 AM).`
+        : `Attendance marked Present! Checked in at ${checkInDisplay}.`;
+  } else if (action === "leave") {
+    if (alreadyCheckedIn) {
+      return res.status(400).json({
+        error: "You already logged in today. Only Half Day Leave can be applied after login.",
+      });
+    }
+    nextRecord = {
+      id: prev?.id || `att-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      date: nowInfo.date,
+      month: nowInfo.month,
+      memberId: req.member.id,
+      status: "leave",
+      isDelay: false,
+      isEarlyLogout: false,
+      autoMarked: false,
+      checkIn: "",
+      checkInDisplay: "",
+      checkOut: "",
+      checkOutDisplay: "",
+      workedMinutes: 0,
+      workedDisplay: "",
+      note: note || "Marked Today Leave via Portal",
+      portalLoginAt: nowInfo.iso,
+      markedBy: "self-portal",
+      createdAt: prev?.createdAt || nowInfo.iso,
+      updatedAt: nowInfo.iso,
+    };
+    message = "Today Leave has been recorded.";
+  } else if (action === "half-day") {
+    if (!alreadyCheckedIn) {
+      return res.status(400).json({
+        error: "Please Tap to Login first, or use Today Leave for full-day leave.",
+      });
+    }
+    const checkOut24 = prev.checkOut || nowInfo.time24;
+    const checkOutDisplay = formatTime12h(checkOut24);
+    const { workedMinutes, workedDisplay } = computeWorkedDuration(prev.checkIn, checkOut24);
+    nextRecord = {
+      ...prev,
+      status: "half-day",
+      checkOut: checkOut24,
+      checkOutDisplay,
+      workedMinutes,
+      workedDisplay,
+      note: note
+        ? `Half Day Leave: ${note}`
+        : `Half Day Leave requested at ${checkOutDisplay}`,
+      updatedAt: nowInfo.iso,
+    };
+    message = `Half Day Leave recorded (${checkOutDisplay}${workedDisplay ? ` · ${workedDisplay} worked` : ""}).`;
+  } else {
+    if (!prev || prev.status === "leave" || prev.status === "absent") {
+      return res.status(400).json({ error: "Please Tap to Login before logging out." });
+    }
+    const isEarly = nowInfo.minutesOfDay < EARLY_LOGOUT_CUTOFF_MINUTES;
+    const baseNote = prev.note ? `${prev.note} · ` : "";
+    const outDisplay = formatTime12h(nowInfo.time24);
+    const { workedMinutes, workedDisplay } = computeWorkedDuration(prev.checkIn, nowInfo.time24);
+    nextRecord = {
+      ...prev,
+      checkOut: nowInfo.time24,
+      checkOutDisplay: outDisplay,
+      workedMinutes,
+      workedDisplay,
+      isEarlyLogout: isEarly,
+      missedLogout: false,
+      autoLogout: false,
+      note: isEarly
+        ? `${baseNote}Early Logout at ${outDisplay} (before 05:50 PM)`
+        : `${baseNote}Logged out at ${outDisplay}`,
+      updatedAt: nowInfo.iso,
+    };
+    message = isEarly
+      ? `Logged out at ${outDisplay} (${workedDisplay ? `${workedDisplay} worked · ` : ""}Early Logout before 05:50 PM).`
+      : `Logged out at ${outDisplay}${workedDisplay ? ` (${workedDisplay} worked)` : ""} (On Time).`;
+  }
+
+  if (idx >= 0) {
+    existing[idx] = nextRecord;
+  } else {
+    existing.unshift(nextRecord);
+  }
+  await writeList(FILES.attendance, existing);
+
+  res.json({
+    ok: true,
+    message,
+    record: nextRecord,
+  });
 });
 
 // ---------- serve the built frontend in production ----------

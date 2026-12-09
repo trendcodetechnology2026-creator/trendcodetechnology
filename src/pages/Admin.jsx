@@ -2,7 +2,17 @@ import { useEffect, useState, useRef } from "react";
 import { Link } from "react-router-dom";
 import { PageHero } from "../components/Reveal.jsx";
 import AdminAdsManager from "../components/AdminAdsManager.jsx";
+import AdminFinanceManager from "../components/AdminFinanceManager.jsx";
+import AdminAttendanceManager from "../components/AdminAttendanceManager.jsx";
 import { OfficialOfferLetterPaper } from "../components/OfficialOfferLetter.jsx";
+import {
+  addMonthsToIsoDate,
+  buildDefaultProbationContent,
+  formatMonthlyCompensationToLpa,
+  formatMonthsLabel,
+  normalizeOfferType,
+  parseMonthsValue,
+} from "../../shared/offer.js";
 import {
   clearSession,
   deleteTourEnquiry,
@@ -28,6 +38,16 @@ import {
   putAdminAd,
   toggleAdminAd,
   deleteAdminAd,
+  getExpenses,
+  postExpense,
+  putExpense,
+  postImportExpenses,
+  deleteExpense,
+  getAttendanceData,
+  postAttendanceMember,
+  putAttendanceMember,
+  deleteAttendanceMember,
+  postMarkAttendance,
 } from "../api.js";
 
 function fmtDate(iso) {
@@ -44,7 +64,7 @@ function fmtDate(iso) {
   }
 }
 
-function ApplicationsTable({ rows }) {
+function ApplicationsTable({ rows, onPrepareOffer }) {
   if (!rows.length) {
     return (
       <div className="admin-empty">
@@ -64,6 +84,7 @@ function ApplicationsTable({ rows }) {
             <th>Experience</th>
             <th>GitHub</th>
             <th>Resume</th>
+            <th>Action</th>
           </tr>
         </thead>
         <tbody>
@@ -103,6 +124,17 @@ function ApplicationsTable({ rows }) {
                 ) : (
                   "—"
                 )}
+              </td>
+              <td>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ whiteSpace: "nowrap", padding: "5px 10px", fontSize: "12px" }}
+                  onClick={() => onPrepareOffer && onPrepareOffer(a)}
+                  title="Prepare & Send Work Offer Letter"
+                >
+                  <i className="bi bi-send-check me-1"></i> Send Offer
+                </button>
               </td>
             </tr>
           ))}
@@ -1021,7 +1053,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId }) 
 // ============================================================
 // ADMIN: OFFER LETTER SENDER & HISTORY
 // ============================================================
-const ROLE_PRESETS = [
+const INTERN_ROLE_PRESETS = [
   "Full Stack Web Developer Intern",
   "Frontend React Developer Intern",
   "Python & AI Intern",
@@ -1030,6 +1062,17 @@ const ROLE_PRESETS = [
   "Mobile App Developer Intern",
   "Data Science & Analytics Intern",
   "Software Engineering Intern",
+];
+
+const WORK_ROLE_PRESETS = [
+  "Full Stack Web Developer",
+  "Frontend React Developer",
+  "Backend Node.js Developer",
+  "Python & AI Engineer",
+  "UI/UX Designer",
+  "Mobile App Developer",
+  "QA & Software Test Engineer",
+  "Software Engineer",
 ];
 
 const FIELD_PRESETS = [
@@ -1042,6 +1085,10 @@ const FIELD_PRESETS = [
   "UI/UX & Product Design",
   "Software Quality & Testing",
 ];
+
+const INTERN_MONTH_PRESETS = [1, 2, 3, 4, 6];
+const PROBATION_MONTH_PRESETS = [1, 2, 3, 6, 0];
+const MONTH_SELECT_OPTIONS = [1, 2, 3, 4, 5, 6, 9, 12];
 
 function formatOfferDisplayDate(dStr) {
   if (!dStr) return "—";
@@ -1067,38 +1114,120 @@ function AdminOfferSender({
   onClearPrefill,
 }) {
   const getToday = () => new Date().toISOString().slice(0, 10);
-  const getThreeMonthsLater = () => {
-    const d = new Date();
-    d.setMonth(d.getMonth() + 3);
-    return d.toISOString().slice(0, 10);
-  };
 
+  const [offerType, setOfferType] = useState("work");
   const [salutation, setSalutation] = useState("Mr./Ms.");
   const [candidateName, setCandidateName] = useState("");
   const [candidateEmail, setCandidateEmail] = useState("");
-  const [role, setRole] = useState("Full Stack Web Developer Intern");
+  const [role, setRole] = useState(WORK_ROLE_PRESETS[0]);
   const [field, setField] = useState("Web Development & Coding");
   const [startDate, setStartDate] = useState(getToday);
-  const [endDate, setEndDate] = useState(getThreeMonthsLater);
+
+  // Intern duration (months) & computed end date
+  const [durationMonths, setDurationMonths] = useState(3);
+  const [endDate, setEndDate] = useState(() => addMonthsToIsoDate(getToday(), 3));
+
+  // Work probation period (months), computed end date, editable content & optional compensation
+  const [probationMonths, setProbationMonths] = useState(3);
+  const [probationCustom, setProbationCustom] = useState(false);
+  const [probationContent, setProbationContent] = useState(() => {
+    const today = getToday();
+    const probEnd = addMonthsToIsoDate(today, 3);
+    return buildDefaultProbationContent({
+      probationMonths: 3,
+      startDateDisplay: formatOfferDisplayDate(today),
+      probationEndDateDisplay: formatOfferDisplayDate(probEnd),
+    });
+  });
+  const [compensation, setCompensation] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [search, setSearch] = useState("");
+  const [historyFilter, setHistoryFilter] = useState("all");
   const [viewModalOffer, setViewModalOffer] = useState(null);
+
+  const syncProbationContent = (months, startIso, nextOfferType = offerType) => {
+    const probEndIso = months > 0 ? addMonthsToIsoDate(startIso, months) : "";
+    setProbationContent(
+      buildDefaultProbationContent({
+        offerType: nextOfferType,
+        probationMonths: months,
+        startDateDisplay: formatOfferDisplayDate(startIso),
+        probationEndDateDisplay: probEndIso ? formatOfferDisplayDate(probEndIso) : "",
+      })
+    );
+  };
+
+  const switchOfferType = (nextType) => {
+    const normalized = normalizeOfferType(nextType);
+    setOfferType(normalized);
+    setErrorMsg("");
+    if (normalized === "work" && (INTERN_ROLE_PRESETS.includes(role) || /\bintern\b/i.test(role))) {
+      const stripped = role.replace(/\s*\bintern\b/i, "").trim();
+      setRole(WORK_ROLE_PRESETS.includes(stripped) ? stripped : WORK_ROLE_PRESETS[0]);
+    } else if (normalized === "intern" && (WORK_ROLE_PRESETS.includes(role) || !/\bintern\b/i.test(role))) {
+      const withIntern = `${role.replace(/\s*\bintern\b/i, "").trim()} Intern`;
+      setRole(INTERN_ROLE_PRESETS.includes(withIntern) ? withIntern : INTERN_ROLE_PRESETS[0]);
+    }
+    if (!probationCustom) {
+      syncProbationContent(probationMonths, startDate, normalized);
+    }
+  };
+
+  const handleInternDurationChange = (monthsVal) => {
+    const m = Math.max(1, parseMonthsValue(monthsVal, 3));
+    setDurationMonths(m);
+    if (startDate) {
+      setEndDate(addMonthsToIsoDate(startDate, m));
+    }
+  };
+
+  const handleStartDateChange = (nextStart) => {
+    setStartDate(nextStart);
+    if (nextStart) {
+      setEndDate(addMonthsToIsoDate(nextStart, durationMonths));
+      if (!probationCustom) {
+        syncProbationContent(probationMonths, nextStart, offerType);
+      }
+    }
+  };
+
+  const handleProbationMonthsChange = (monthsVal) => {
+    const m = parseMonthsValue(monthsVal, 0);
+    setProbationMonths(m);
+    if (!probationCustom) {
+      syncProbationContent(m, startDate, offerType);
+    }
+  };
 
   useEffect(() => {
     if (prefill) {
+      const nextType = normalizeOfferType(prefill.offerType || "intern");
+      setOfferType(nextType);
       if (prefill.candidateName) setCandidateName(prefill.candidateName);
       if (prefill.candidateEmail) setCandidateEmail(prefill.candidateEmail);
       if (prefill.role) setRole(prefill.role);
       if (prefill.field) setField(prefill.field);
-      setSuccessMsg("Candidate details pre-filled from internship application!");
+      if (nextType === "intern" && prefill.durationMonths) {
+        const m = Math.max(1, parseMonthsValue(prefill.durationMonths, 3));
+        setDurationMonths(m);
+        setEndDate(addMonthsToIsoDate(startDate, m));
+      }
+      if (!probationCustom) {
+        syncProbationContent(probationMonths, startDate, nextType);
+      }
+      setSuccessMsg(
+        nextType === "work"
+          ? "Candidate details pre-filled from job application!"
+          : "Candidate details pre-filled from internship application!"
+      );
       const timer = setTimeout(() => setSuccessMsg(""), 4500);
       onClearPrefill?.();
       return () => clearTimeout(timer);
     }
-  }, [prefill, onClearPrefill]);
+  }, [prefill, onClearPrefill, startDate]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -1114,24 +1243,35 @@ function AdminOfferSender({
       return;
     }
     if (!role.trim()) {
-      setErrorMsg("Internship role is required.");
+      setErrorMsg(offerType === "work" ? "Job role / designation is required." : "Internship role is required.");
       return;
     }
-    if (!startDate || !endDate) {
-      setErrorMsg("Both start date and end date are required.");
+    if (!startDate) {
+      setErrorMsg(offerType === "work" ? "Joining date is required." : "Start date is required.");
+      return;
+    }
+    if (offerType === "intern" && !endDate) {
+      setErrorMsg("Both start date and end date are required for internship offers.");
       return;
     }
 
     setSubmitting(true);
     try {
+      const probEndIso = probationMonths > 0 ? addMonthsToIsoDate(startDate, probationMonths) : "";
       const res = await onSendOffer({
+        offerType,
         candidateName: candidateName.trim(),
         candidateEmail: candidateEmail.trim(),
         salutation,
         role: role.trim(),
         field: (field || role).trim(),
         startDate,
-        endDate,
+        endDate: offerType === "intern" ? endDate : "",
+        durationMonths: offerType === "intern" ? durationMonths : null,
+        probationMonths,
+        probationEndDate: probEndIso,
+        probationContent: probationContent.trim(),
+        compensation: offerType === "work" ? formatMonthlyCompensationToLpa(compensation) : "",
       });
 
       setSuccessMsg(res?.message || `Offer letter successfully emailed to ${candidateEmail}!`);
@@ -1145,15 +1285,35 @@ function AdminOfferSender({
   };
 
   const handleUseAsTemplate = (item) => {
+    const nextType = normalizeOfferType(item.offerType || "intern");
+    setOfferType(nextType);
     if (item.salutation) setSalutation(item.salutation);
     if (item.candidateName) setCandidateName(item.candidateName);
     if (item.candidateEmail) setCandidateEmail(item.candidateEmail);
     if (item.role) setRole(item.role);
     if (item.field) setField(item.field);
+    if (nextType === "intern" && item.durationMonths) {
+      setDurationMonths(Math.max(1, parseMonthsValue(item.durationMonths, 3)));
+    }
+    const pMonths = parseMonthsValue(
+      item.probationMonths,
+      nextType === "work" ? 3 : 0
+    );
+    setProbationMonths(pMonths);
+    if (item.probationContent) {
+      setProbationCustom(true);
+      setProbationContent(item.probationContent);
+    } else {
+      setProbationCustom(false);
+      syncProbationContent(pMonths, startDate, nextType);
+    }
+    setCompensation(nextType === "work" ? item.compensation || "" : "");
     window.scrollTo({ top: 200, behavior: "smooth" });
   };
 
   const filteredOffers = (offers || []).filter((o) => {
+    const oType = normalizeOfferType(o.offerType || "intern");
+    if (historyFilter !== "all" && oType !== historyFilter) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (
@@ -1166,9 +1326,12 @@ function AdminOfferSender({
 
   const displayStart = formatOfferDisplayDate(startDate) || "[Start Date]";
   const displayEnd = formatOfferDisplayDate(endDate) || "[End Date]";
+  const probationEndIso = probationMonths > 0 ? addMonthsToIsoDate(startDate, probationMonths) : "";
+  const displayProbationEnd = probationEndIso ? formatOfferDisplayDate(probationEndIso) : "";
   const displayName = candidateName.trim() || "[Candidate Name]";
   const displayRole = role.trim() || "[Role]";
-  const displayField = (field.trim() || displayRole);
+  const displayField = field.trim() || displayRole;
+  const activeRolePresets = offerType === "work" ? WORK_ROLE_PRESETS : INTERN_ROLE_PRESETS;
 
   return (
     <div className="admin-offer-wrap">
@@ -1177,15 +1340,50 @@ function AdminOfferSender({
         <div className="admin-gallery-header-row">
           <div>
             <h3>
-              <i className="bi bi-file-earmark-check text-primary"></i> Internship Offer & Confirmation Sender
+              <i className="bi bi-file-earmark-check text-primary"></i> Offer Letter
             </h3>
             <p>
-              Send professional, branded offer letters to shortlisted candidates with one click. Emails are dispatched instantly with company styling and delivery history is archived below.
+              Create and send branded Work (Full-Time) or Internship offer letters with configurable duration, probation period, and terms. Delivery history is archived below.
             </p>
           </div>
           <span className="badge bg-primary-subtle text-primary fw-semibold px-3 py-2 rounded-pill">
             <i className="bi bi-award me-1"></i> Official Automated Dispatch
           </span>
+        </div>
+
+        {/* Two Sub-Tabs: Work Offer vs Intern Offer */}
+        <div className="offer-mode-switcher" role="tablist" aria-label="Offer Letter Type">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={offerType === "work"}
+            className={`offer-mode-tab ${offerType === "work" ? "active" : ""}`}
+            onClick={() => switchOfferType("work")}
+          >
+            <div className="offer-mode-icon">
+              <i className="bi bi-briefcase-fill"></i>
+            </div>
+            <div>
+              <div className="offer-mode-title">Work Offer Letter</div>
+              <div className="offer-mode-sub">Full-time employment, joining date &amp; probation</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={offerType === "intern"}
+            className={`offer-mode-tab intern-mode ${offerType === "intern" ? "active" : ""}`}
+            onClick={() => switchOfferType("intern")}
+          >
+            <div className="offer-mode-icon">
+              <i className="bi bi-mortarboard-fill"></i>
+            </div>
+            <div>
+              <div className="offer-mode-title">Intern Offer Letter</div>
+              <div className="offer-mode-sub">Internship duration (months), dates &amp; probation</div>
+            </div>
+          </button>
         </div>
 
         {successMsg && (
@@ -1200,149 +1398,357 @@ function AdminOfferSender({
         )}
 
         <div className="admin-offer-grid">
-          {/* Form */}
+          {/* Structured Form */}
           <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "130px 1fr", gap: 12 }}>
-              <div>
-                <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
-                  Salutation
-                </label>
-                <select
-                  className="form-control"
-                  value={salutation}
-                  onChange={(e) => setSalutation(e.target.value)}
-                >
-                  <option value="Mr./Ms.">Mr./Ms.</option>
-                  <option value="Mr.">Mr.</option>
-                  <option value="Ms.">Ms.</option>
-                </select>
+            {/* Section 1: Candidate Details */}
+            <div className="offer-form-section">
+              <div className="offer-section-head">
+                <div className="offer-section-title">
+                  <span className="offer-step-num">1</span> Candidate Details
+                </div>
               </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "130px 1fr", gap: 12 }}>
+                <div>
+                  <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                    Salutation
+                  </label>
+                  <select
+                    className="form-control"
+                    value={salutation}
+                    onChange={(e) => setSalutation(e.target.value)}
+                  >
+                    <option value="Mr./Ms.">Mr./Ms.</option>
+                    <option value="Mr.">Mr.</option>
+                    <option value="Ms.">Ms.</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                    Candidate Full Name <span className="text-danger">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="e.g. John Doe"
+                    value={candidateName}
+                    onChange={(e) => setCandidateName(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
-                  Candidate Full Name <span className="text-danger">*</span>
+                  Candidate Email Address <span className="text-danger">*</span>
+                </label>
+                <input
+                  type="email"
+                  className="form-control"
+                  placeholder="candidate@gmail.com"
+                  value={candidateEmail}
+                  onChange={(e) => setCandidateEmail(e.target.value)}
+                  required
+                />
+                <small className="text-muted" style={{ fontSize: "11.5px" }}>
+                  The official {offerType === "work" ? "work" : "internship"} offer letter email will be dispatched to this address.
+                </small>
+              </div>
+            </div>
+
+            {/* Section 2: Role & Domain */}
+            <div className="offer-form-section">
+              <div className="offer-section-head">
+                <div className="offer-section-title">
+                  <span className="offer-step-num">2</span> Role &amp; {offerType === "work" ? "Department" : "Domain"}
+                </div>
+              </div>
+
+              <div>
+                <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                  {offerType === "work" ? "Job Role / Designation" : "Internship Role / Designation"}{" "}
+                  <span className="text-danger">*</span>
                 </label>
                 <input
                   type="text"
                   className="form-control"
-                  placeholder="e.g. John Doe"
-                  value={candidateName}
-                  onChange={(e) => setCandidateName(e.target.value)}
+                  placeholder={offerType === "work" ? "e.g. Full Stack Web Developer" : "e.g. Full Stack Web Developer Intern"}
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
                   required
                 />
+                <div className="admin-preset-pills">
+                  {activeRolePresets.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`admin-preset-pill ${role === p ? "active" : ""}`}
+                      onClick={() => {
+                        setRole(p);
+                        if (!field || field === "Web Development & Coding") {
+                          const matched = FIELD_PRESETS.find((f) =>
+                            p.toLowerCase().includes("python")
+                              ? f.includes("Python")
+                              : p.toLowerCase().includes("react")
+                              ? f.includes("Frontend")
+                              : p.toLowerCase().includes("ui")
+                              ? f.includes("UI/UX")
+                              : false
+                          );
+                          if (matched) setField(matched);
+                        }
+                      }}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                  {offerType === "work" ? "Department / Field" : "Field / Domain Contribution"}{" "}
+                  <span className="text-danger">*</span>
+                </label>
+                <input
+                  type="text"
+                  className="form-control"
+                  placeholder="e.g. Web Development & Coding"
+                  value={field}
+                  onChange={(e) => setField(e.target.value)}
+                  required
+                />
+                <div className="admin-preset-pills">
+                  {FIELD_PRESETS.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={`admin-preset-pill ${field === f ? "active" : ""}`}
+                      onClick={() => setField(f)}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            <div>
-              <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
-                Candidate Email Address <span className="text-danger">*</span>
-              </label>
-              <input
-                type="email"
-                className="form-control"
-                placeholder="candidate@gmail.com"
-                value={candidateEmail}
-                onChange={(e) => setCandidateEmail(e.target.value)}
-                required
-              />
-              <small className="text-muted" style={{ fontSize: "11.5px" }}>
-                The official offer letter email will be dispatched to this address.
-              </small>
+            {/* Section 3: Schedule & Duration */}
+            <div className="offer-form-section">
+              <div className="offer-section-head">
+                <div className="offer-section-title">
+                  <span className="offer-step-num">3</span>{" "}
+                  {offerType === "work" ? "Joining Date & Compensation" : "Internship Duration & Dates"}
+                </div>
+              </div>
+
+              {offerType === "intern" ? (
+                <>
+                  <div>
+                    <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                      Internship Duration (Months) <span className="text-danger">*</span>
+                    </label>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10, alignItems: "center" }}>
+                      <select
+                        className="form-control"
+                        value={MONTH_SELECT_OPTIONS.includes(durationMonths) ? durationMonths : "custom"}
+                        onChange={(e) => {
+                          if (e.target.value !== "custom") {
+                            handleInternDurationChange(Number(e.target.value));
+                          }
+                        }}
+                      >
+                        {MONTH_SELECT_OPTIONS.map((m) => (
+                          <option key={m} value={m}>
+                            {formatMonthsLabel(m)}
+                          </option>
+                        ))}
+                        {!MONTH_SELECT_OPTIONS.includes(durationMonths) && (
+                          <option value="custom">{formatMonthsLabel(durationMonths)} (Custom)</option>
+                        )}
+                      </select>
+                      <input
+                        type="number"
+                        min="1"
+                        max="36"
+                        className="form-control"
+                        value={durationMonths}
+                        onChange={(e) => handleInternDurationChange(e.target.value)}
+                        aria-label="Custom internship months"
+                        title="Months"
+                      />
+                    </div>
+                    <div className="admin-preset-pills">
+                      {INTERN_MONTH_PRESETS.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`admin-preset-pill ${durationMonths === m ? "active" : ""}`}
+                          onClick={() => handleInternDurationChange(m)}
+                        >
+                          {formatMonthsLabel(m)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                    <div>
+                      <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                        Internship Start Date <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        className="form-control"
+                        value={startDate}
+                        onChange={(e) => handleStartDateChange(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                        Internship End Date <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        className="form-control"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                  <div>
+                    <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                      Date of Joining <span className="text-danger">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      className="form-control"
+                      value={startDate}
+                      onChange={(e) => handleStartDateChange(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                      Monthly Salary <span className="text-muted" style={{ fontWeight: 400 }}>(Optional &middot; Auto LPA)</span>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g. 12000 or 25000"
+                      value={compensation}
+                      onChange={(e) => setCompensation(e.target.value)}
+                    />
+                    {compensation.trim() ? (
+                      <small className="text-primary fw-semibold" style={{ fontSize: "11.5px", display: "block", marginTop: 4 }}>
+                        CTC: {formatMonthlyCompensationToLpa(compensation)}
+                      </small>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div>
-              <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
-                Internship Role / Designation <span className="text-danger">*</span>
-              </label>
-              <input
-                type="text"
-                className="form-control"
-                placeholder="e.g. Full Stack Web Developer Intern"
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-                required
-              />
-              <div className="admin-preset-pills">
-                {ROLE_PRESETS.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    className={`admin-preset-pill ${role === p ? "active" : ""}`}
-                    onClick={() => {
-                      setRole(p);
-                      if (!field || field === "Web Development & Coding") {
-                        const matched = FIELD_PRESETS.find((f) =>
-                          p.toLowerCase().includes("python")
-                            ? f.includes("Python")
-                            : p.toLowerCase().includes("react")
-                            ? f.includes("Frontend")
-                            : p.toLowerCase().includes("ui")
-                            ? f.includes("UI/UX")
-                            : false
-                        );
-                        if (matched) setField(matched);
+            {/* Section 4: Probation Period (Available for BOTH Work and Intern) */}
+            <div className="offer-form-section">
+              <div className="offer-section-head">
+                <div className="offer-section-title">
+                  <span className="offer-step-num">4</span> Probation Period &amp; Content
+                </div>
+                <span className="badge bg-primary-subtle text-primary" style={{ fontSize: "11px" }}>
+                  {probationMonths > 0 ? formatMonthsLabel(probationMonths) : "No Probation"}
+                </span>
+              </div>
+
+              <div>
+                <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
+                  Probation Period (Months)
+                </label>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10, alignItems: "center" }}>
+                  <select
+                    className="form-control"
+                    value={
+                      probationMonths === 0 || MONTH_SELECT_OPTIONS.includes(probationMonths)
+                        ? probationMonths
+                        : "custom"
+                    }
+                    onChange={(e) => {
+                      if (e.target.value !== "custom") {
+                        handleProbationMonthsChange(Number(e.target.value));
                       }
                     }}
                   >
-                    {p}
-                  </button>
-                ))}
+                    <option value={0}>No Probation</option>
+                    {MONTH_SELECT_OPTIONS.map((m) => (
+                      <option key={m} value={m}>
+                        {formatMonthsLabel(m)}
+                      </option>
+                    ))}
+                    {probationMonths > 0 && !MONTH_SELECT_OPTIONS.includes(probationMonths) && (
+                      <option value="custom">{formatMonthsLabel(probationMonths)} (Custom)</option>
+                    )}
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    max="24"
+                    className="form-control"
+                    value={probationMonths}
+                    onChange={(e) => handleProbationMonthsChange(e.target.value)}
+                    aria-label="Custom probation months"
+                    title="Probation Months (0 for none)"
+                  />
+                </div>
+                <div className="admin-preset-pills">
+                  {PROBATION_MONTH_PRESETS.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={`admin-preset-pill ${probationMonths === m ? "active" : ""}`}
+                      onClick={() => handleProbationMonthsChange(m)}
+                    >
+                      {formatMonthsLabel(m)}
+                    </button>
+                  ))}
+                </div>
+                {probationMonths > 0 && displayProbationEnd && (
+                  <small className="text-muted" style={{ fontSize: "11.5px", display: "block", marginTop: 4 }}>
+                    Probation ends on <strong>{displayProbationEnd}</strong> ({formatMonthsLabel(probationMonths)} from {offerType === "work" ? "joining" : "start"} date)
+                  </small>
+                )}
               </div>
+
+              {probationMonths > 0 && probationContent ? (
+                <div
+                  style={{
+                    background: "#ffffff",
+                    border: "1px solid #e2e8f0",
+                    borderLeft: "3px solid #0d6efd",
+                    borderRadius: 8,
+                    padding: "10px 12px",
+                    fontSize: "12px",
+                    lineHeight: 1.55,
+                    color: "#475569",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, color: "#0f172a", marginBottom: 3, fontSize: "11.5px", textTransform: "uppercase" }}>
+                    Auto-included Probation Clause
+                  </div>
+                  {probationContent}
+                </div>
+              ) : (
+                <small className="text-muted" style={{ fontSize: "11.5px" }}>
+                  No probation clause will be included in the letter. Select months above to add it automatically.
+                </small>
+              )}
             </div>
 
-            <div>
-              <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
-                Field / Domain Contribution <span className="text-danger">*</span>
-              </label>
-              <input
-                type="text"
-                className="form-control"
-                placeholder="e.g. Web Development & Coding"
-                value={field}
-                onChange={(e) => setField(e.target.value)}
-                required
-              />
-              <div className="admin-preset-pills">
-                {FIELD_PRESETS.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={`admin-preset-pill ${field === f ? "active" : ""}`}
-                    onClick={() => setField(f)}
-                  >
-                    {f}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-              <div>
-                <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
-                  Internship Start Date <span className="text-danger">*</span>
-                </label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  required
-                />
-              </div>
-              <div>
-                <label className="form-label" style={{ fontWeight: 600, fontSize: "13px" }}>
-                  Internship End Date <span className="text-danger">*</span>
-                </label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-
-            <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
+            <div style={{ display: "flex", gap: 12, marginTop: 4 }}>
               <button
                 type="submit"
                 className="btn btn-primary"
@@ -1356,7 +1762,8 @@ function AdminOfferSender({
                   </>
                 ) : (
                   <>
-                    <i className="bi bi-send-fill me-2"></i> Send Offer Letter
+                    <i className="bi bi-send-fill me-2"></i>{" "}
+                    {offerType === "work" ? "Send Work Offer Letter" : "Send Intern Offer Letter"}
                   </>
                 )}
               </button>
@@ -1366,6 +1773,7 @@ function AdminOfferSender({
                 onClick={() => {
                   setCandidateName("");
                   setCandidateEmail("");
+                  setCompensation("");
                   setErrorMsg("");
                   setSuccessMsg("");
                 }}
@@ -1377,22 +1785,54 @@ function AdminOfferSender({
 
           {/* Live Preview Paper */}
           <div className="admin-offer-preview-box">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
               <strong style={{ fontSize: "13px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                <i className="bi bi-eye me-1 text-primary"></i> Live Email Preview
+                <i className="bi bi-eye me-1 text-primary"></i> Live {offerType === "work" ? "Work" : "Intern"} Offer Preview
               </strong>
-              <span className="badge bg-secondary-subtle text-secondary" style={{ fontSize: "11px" }}>
-                Auto-updated
-              </span>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <span className="badge bg-secondary-subtle text-secondary" style={{ fontSize: "11px" }}>
+                  Auto-updated
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  style={{ padding: "3px 9px", fontSize: "11.5px" }}
+                  onClick={() => window.print()}
+                  title="Print or Save as PDF"
+                >
+                  <i className="bi bi-printer me-1"></i> Print
+                </button>
+              </div>
+            </div>
+
+            <div className="offer-preview-summary">
+              <div className="offer-summary-chip">
+                <span>Offer Type</span>
+                <strong>{offerType === "work" ? "Work (Full-Time)" : "Internship"}</strong>
+              </div>
+              <div className="offer-summary-chip">
+                <span>{offerType === "work" ? "Joining Date" : "Duration"}</span>
+                <strong>{offerType === "work" ? displayStart : formatMonthsLabel(durationMonths)}</strong>
+              </div>
+              <div className="offer-summary-chip">
+                <span>Probation</span>
+                <strong>{probationMonths > 0 ? formatMonthsLabel(probationMonths) : "No Probation"}</strong>
+              </div>
             </div>
 
             <OfficialOfferLetterPaper
+              offerType={offerType}
               candidateName={displayName}
               salutation={salutation}
               role={displayRole}
               field={displayField}
               startDate={displayStart}
-              endDate={displayEnd !== "[End Date]" ? displayEnd : ""}
+              endDate={offerType === "intern" && displayEnd !== "[End Date]" ? displayEnd : ""}
+              durationMonths={offerType === "intern" ? durationMonths : null}
+              probationMonths={probationMonths}
+              probationEndDate={displayProbationEnd}
+              probationContent={probationContent}
+              compensation={offerType === "work" ? compensation : ""}
               date={new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}
               isOngoing={true}
               style={{
@@ -1416,7 +1856,23 @@ function AdminOfferSender({
             </span>
           </div>
 
-          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <div className="admin-preset-pills" style={{ marginTop: 0 }}>
+              {[
+                { id: "all", label: "All" },
+                { id: "work", label: "Work" },
+                { id: "intern", label: "Intern" },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`admin-preset-pill ${historyFilter === f.id ? "active" : ""}`}
+                  onClick={() => setHistoryFilter(f.id)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
             <div style={{ position: "relative" }}>
               <i className="bi bi-search" style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }}></i>
               <input
@@ -1425,7 +1881,7 @@ function AdminOfferSender({
                 placeholder="Search candidate or role..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                style={{ paddingLeft: 34, width: 240 }}
+                style={{ paddingLeft: 34, width: 220 }}
               />
             </div>
           </div>
@@ -1441,78 +1897,118 @@ function AdminOfferSender({
               <thead>
                 <tr>
                   <th>Sent Date</th>
+                  <th>Type</th>
                   <th>Candidate</th>
                   <th>Email</th>
-                  <th>Role & Domain</th>
-                  <th>Internship Period</th>
+                  <th>Role &amp; Domain</th>
+                  <th>Period / Probation</th>
                   <th>Ref ID</th>
                   <th>Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredOffers.map((o) => (
-                  <tr key={o.id}>
-                    <td className="admin-date">{fmtDate(o.createdAt)}</td>
-                    <td>
-                      <strong>{o.salutation || ""} {o.candidateName}</strong>
-                    </td>
-                    <td>
-                      <a href={`mailto:${o.candidateEmail}`}>{o.candidateEmail}</a>
-                    </td>
-                    <td>
-                      <strong>{o.role}</strong>
-                      {o.field && <p className="admin-note" style={{ margin: "2px 0 0" }}>{o.field}</p>}
-                    </td>
-                    <td>
-                      <span className="admin-note">
-                        {o.startDate} &mdash; {o.endDate}
-                      </span>
-                    </td>
-                    <td>
-                      <code style={{ fontSize: "12px", background: "#f1f5f9", padding: "2px 6px", borderRadius: 4 }}>
-                        {o.refId || "—"}
-                      </code>
-                    </td>
-                    <td>
-                      <span className="badge bg-success-subtle text-success fw-bold px-2 py-1 rounded-pill">
-                        <i className="bi bi-check2-circle me-1"></i> {o.status || "Sent"}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          style={{ padding: "4px 8px", fontSize: "12px" }}
-                          onClick={() => setViewModalOffer(o)}
-                          title="View Full Offer Letter"
+                {filteredOffers.map((o) => {
+                  const oType = normalizeOfferType(o.offerType || "intern");
+                  return (
+                    <tr key={o.id}>
+                      <td className="admin-date">{fmtDate(o.createdAt)}</td>
+                      <td>
+                        <span
+                          className={`badge rounded-pill fw-semibold px-2 py-1 ${
+                            oType === "work"
+                              ? "bg-primary-subtle text-primary"
+                              : "bg-info-subtle text-info-emphasis"
+                          }`}
+                          style={{ fontSize: "11.5px" }}
                         >
-                          <i className="bi bi-eye"></i> View
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          style={{ padding: "4px 8px", fontSize: "12px" }}
-                          onClick={() => handleUseAsTemplate(o)}
-                          title="Load Details into Form"
-                        >
-                          <i className="bi bi-pencil-square"></i> Use
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm text-danger"
-                          style={{ padding: "4px 8px", fontSize: "12px" }}
-                          disabled={deletingId === o.id}
-                          onClick={() => onDeleteOffer(o.id)}
-                          title="Delete Record"
-                        >
-                          <i className="bi bi-trash3"></i>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {oType === "work" ? "Work" : "Intern"}
+                        </span>
+                      </td>
+                      <td>
+                        <strong>{o.salutation || ""} {o.candidateName}</strong>
+                      </td>
+                      <td>
+                        <a href={`mailto:${o.candidateEmail}`}>{o.candidateEmail}</a>
+                      </td>
+                      <td>
+                        <strong>{o.role}</strong>
+                        {o.field && <p className="admin-note" style={{ margin: "2px 0 0" }}>{o.field}</p>}
+                      </td>
+                      <td>
+                        {oType === "work" ? (
+                          <div className="admin-note">
+                            <div>Joining: {o.startDate}</div>
+                            <div>
+                              Probation:{" "}
+                              <strong>
+                                {parseMonthsValue(o.probationMonths, 0) > 0
+                                  ? formatMonthsLabel(o.probationMonths)
+                                  : "None"}
+                              </strong>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="admin-note">
+                            {o.durationMonths ? (
+                              <div><strong>{formatMonthsLabel(o.durationMonths)}</strong></div>
+                            ) : null}
+                            <div>
+                              {o.startDate} &mdash; {o.endDate}
+                            </div>
+                            {parseMonthsValue(o.probationMonths, 0) > 0 && (
+                              <div>
+                                Probation: <strong>{formatMonthsLabel(o.probationMonths)}</strong>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <code style={{ fontSize: "12px", background: "#f1f5f9", padding: "2px 6px", borderRadius: 4 }}>
+                          {o.refId || "—"}
+                        </code>
+                      </td>
+                      <td>
+                        <span className="badge bg-success-subtle text-success fw-bold px-2 py-1 rounded-pill">
+                          <i className="bi bi-check2-circle me-1"></i> {o.status || "Sent"}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: "4px 8px", fontSize: "12px" }}
+                            onClick={() => setViewModalOffer(o)}
+                            title="View Full Offer Letter"
+                          >
+                            <i className="bi bi-eye"></i> View
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: "4px 8px", fontSize: "12px" }}
+                            onClick={() => handleUseAsTemplate(o)}
+                            title="Load Details into Form"
+                          >
+                            <i className="bi bi-pencil-square"></i> Use
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm text-danger"
+                            style={{ padding: "4px 8px", fontSize: "12px" }}
+                            disabled={deletingId === o.id}
+                            onClick={() => onDeleteOffer(o.id)}
+                            title="Delete Record"
+                          >
+                            <i className="bi bi-trash3"></i>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1526,7 +2022,10 @@ function AdminOfferSender({
             <div className="admin-modal-header">
               <h4 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700 }}>
                 <i className="bi bi-file-earmark-check text-primary me-2"></i>
-                Offer Letter &mdash; {viewModalOffer.candidateName}
+                {normalizeOfferType(viewModalOffer.offerType || "intern") === "work"
+                  ? "Work Offer Letter"
+                  : "Intern Offer Letter"}{" "}
+                &mdash; {viewModalOffer.candidateName}
               </h4>
               <button
                 type="button"
@@ -1537,12 +2036,18 @@ function AdminOfferSender({
             </div>
             <div className="admin-modal-body">
               <OfficialOfferLetterPaper
+                offerType={viewModalOffer.offerType || "intern"}
                 candidateName={viewModalOffer.candidateName}
                 salutation={viewModalOffer.salutation || "Mr./Ms."}
                 role={viewModalOffer.role}
                 field={viewModalOffer.field || viewModalOffer.role}
                 startDate={viewModalOffer.startDate}
                 endDate={viewModalOffer.endDate}
+                durationMonths={viewModalOffer.durationMonths}
+                probationMonths={viewModalOffer.probationMonths}
+                probationEndDate={viewModalOffer.probationEndDate}
+                probationContent={viewModalOffer.probationContent}
+                compensation={viewModalOffer.compensation}
                 date={fmtDate(viewModalOffer.createdAt)}
                 isOngoing={true}
                 style={{
@@ -1595,6 +2100,10 @@ export default function Admin() {
   const [offerPrefill, setOfferPrefill] = useState(null);
   const [ads, setAds] = useState(null);
   const [deletingAdId, setDeletingAdId] = useState("");
+  const [expenses, setExpenses] = useState(null);
+  const [deletingExpenseId, setDeletingExpenseId] = useState("");
+  const [attendanceData, setAttendanceData] = useState(null);
+  const [busyMemberId, setBusyMemberId] = useState("");
   const [error, setError] = useState("");
   const [dbWarn, setDbWarn] = useState("");
   const [checkErr, setCheckErr] = useState("");
@@ -1616,6 +2125,12 @@ export default function Admin() {
     getGallery().then(setGalleryPhotos).catch(fail(setGalleryPhotos));
     getOffers().then(setOffers).catch(fail(setOffers));
     getAdminAds().then(setAds).catch(fail(setAds));
+    getExpenses().then(setExpenses).catch(fail(setExpenses));
+    getAttendanceData()
+      .then((d) => setAttendanceData({ members: d?.members || [], records: d?.records || [] }))
+      .catch(() => {
+        setAttendanceData({ members: [], records: [] });
+      });
     // Warn (don't block) when the database is not actually connected — that is
     // why freshly submitted records can vanish from this page.
     getHealth()
@@ -1712,10 +2227,23 @@ export default function Admin() {
 
   const handlePrepareOfferFromIntern = (intern) => {
     setOfferPrefill({
+      offerType: "intern",
       candidateName: intern.name,
       candidateEmail: intern.email,
       role: intern.domain ? `${intern.domain} Intern` : "Software Developer Intern",
       field: intern.domain || "Web Development & Coding",
+      durationMonths: parseMonthsValue(intern.duration, 3) || 3,
+    });
+    setTab("offers");
+  };
+
+  const handlePrepareOfferFromJob = (app) => {
+    setOfferPrefill({
+      offerType: "work",
+      candidateName: app.name,
+      candidateEmail: app.email,
+      role: app.position || "Software Developer",
+      field: "Software Development",
     });
     setTab("offers");
   };
@@ -1752,6 +2280,92 @@ export default function Admin() {
     } finally {
       setDeletingAdId("");
     }
+  };
+
+  const handleAddExpense = async (payload) => {
+    const res = await postExpense(payload);
+    if (res && res.item) {
+      setExpenses((prev) => [res.item, ...(prev || [])]);
+    }
+    return res;
+  };
+
+  const handleUpdateExpense = async (id, payload) => {
+    const res = await putExpense(id, payload);
+    if (res && res.item) {
+      setExpenses((prev) => (prev || []).map((e) => (e.id === id ? res.item : e)));
+    }
+    return res;
+  };
+
+  const handleImportExpenses = async (rows) => {
+    const res = await postImportExpenses(rows);
+    if (res && Array.isArray(res.items)) {
+      setExpenses((prev) => [...res.items, ...(prev || [])]);
+    }
+    return res;
+  };
+
+  const handleDeleteExpense = (id) => {
+    if (window.confirm("Are you sure you want to delete this expense record?")) {
+      setDeletingExpenseId(id);
+      deleteExpense(id)
+        .then(() =>
+          setExpenses((prev) =>
+            (prev || []).filter((e) => String(e.id || e._id || "").trim() !== String(id).trim())
+          )
+        )
+        .catch((e) => setError(e.message))
+        .finally(() => setDeletingExpenseId(""));
+    }
+  };
+
+  const handleAddMember = async (payload) => {
+    const res = await postAttendanceMember(payload);
+    if (res?.item) {
+      setAttendanceData((prev) => ({
+        members: [res.item, ...(prev?.members || [])],
+        records: prev?.records || [],
+      }));
+    }
+    return res;
+  };
+
+  const handleUpdateMember = async (id, payload) => {
+    const res = await putAttendanceMember(id, payload);
+    if (res?.item) {
+      setAttendanceData((prev) => ({
+        members: (prev?.members || []).map((m) => (m.id === id ? res.item : m)),
+        records: prev?.records || [],
+      }));
+    }
+    return res;
+  };
+
+  const handleDeleteMember = (id) => {
+    if (window.confirm("Remove this member and their attendance records?")) {
+      setBusyMemberId(id);
+      deleteAttendanceMember(id)
+        .then(() =>
+          setAttendanceData((prev) => ({
+            members: (prev?.members || []).filter((m) => m.id !== id),
+            records: (prev?.records || []).filter((r) => r.memberId !== id),
+          }))
+        )
+        .catch((e) => setError(e.message))
+        .finally(() => setBusyMemberId(""));
+    }
+  };
+
+  const handleMarkAttendance = async (payload) => {
+    const res = await postMarkAttendance(payload);
+    if (res && Array.isArray(res.records)) {
+      setAttendanceData((prev) => ({
+        members: prev?.members || [],
+        records: res.records,
+      }));
+    }
+    return res;
   };
 
   const signOut = () => {
@@ -1876,8 +2490,26 @@ export default function Admin() {
                 className={`tech-tab ${tab === "offers" ? "active" : ""}`}
                 onClick={() => setTab("offers")}
               >
-                <i className="bi bi-file-earmark-check me-1"></i> Offer Sender
+                <i className="bi bi-file-earmark-check me-1"></i> Offer Letter
                 {offers && <span className="admin-count">{offers.length}</span>}
+              </button>
+              <button
+                role="tab"
+                aria-selected={tab === "finance"}
+                className={`tech-tab ${tab === "finance" ? "active" : ""}`}
+                onClick={() => setTab("finance")}
+              >
+                <i className="bi bi-wallet2 me-1"></i> Finance &amp; Expenses
+                {expenses && <span className="admin-count">{expenses.length}</span>}
+              </button>
+              <button
+                role="tab"
+                aria-selected={tab === "attendance"}
+                className={`tech-tab ${tab === "attendance" ? "active" : ""}`}
+                onClick={() => setTab("attendance")}
+              >
+                <i className="bi bi-calendar2-check me-1"></i> Attendance
+                {attendanceData && <span className="admin-count">{attendanceData.members.length}</span>}
               </button>
               <button
                 role="tab"
@@ -1925,7 +2557,7 @@ export default function Admin() {
                 <i className="bi bi-hourglass-split"></i> Loading…
               </div>
             ) : (
-              <ApplicationsTable rows={apps} />
+              <ApplicationsTable rows={apps} onPrepareOffer={handlePrepareOfferFromJob} />
             )
           ) : tab === "leads" ? (
             leads === null ? (
@@ -1981,6 +2613,37 @@ export default function Admin() {
                 deletingId={deletingOfferId}
                 prefill={offerPrefill}
                 onClearPrefill={() => setOfferPrefill(null)}
+              />
+            )
+          ) : tab === "finance" ? (
+            expenses === null ? (
+              <div className="admin-empty">
+                <i className="bi bi-hourglass-split"></i> Loading…
+              </div>
+            ) : (
+              <AdminFinanceManager
+                expenses={expenses}
+                onAddExpense={handleAddExpense}
+                onUpdateExpense={handleUpdateExpense}
+                onImportExpenses={handleImportExpenses}
+                onDeleteExpense={handleDeleteExpense}
+                deletingId={deletingExpenseId}
+              />
+            )
+          ) : tab === "attendance" ? (
+            attendanceData === null ? (
+              <div className="admin-empty">
+                <i className="bi bi-hourglass-split"></i> Loading…
+              </div>
+            ) : (
+              <AdminAttendanceManager
+                members={attendanceData.members}
+                records={attendanceData.records}
+                onAddMember={handleAddMember}
+                onUpdateMember={handleUpdateMember}
+                onDeleteMember={handleDeleteMember}
+                onMarkAttendance={handleMarkAttendance}
+                busyMemberId={busyMemberId}
               />
             )
           ) : tab === "ads" ? (

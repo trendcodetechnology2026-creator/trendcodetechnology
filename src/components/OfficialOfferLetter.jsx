@@ -1,6 +1,14 @@
-import React, { useRef } from "react";
+import React, { useId, useRef } from "react";
+import {
+  buildDefaultProbationContent,
+  formatMonthlyCompensationToLpa,
+  formatMonthsLabel,
+  normalizeOfferType,
+  parseMonthsValue,
+} from "../../shared/offer.js";
 
 export function OfficialOfferLetterPaper({
+  offerType = "intern",
   candidateName = "YOUR NAME",
   salutation = "Mr./Ms.",
   role = "YOUR DOMAIN",
@@ -8,6 +16,11 @@ export function OfficialOfferLetterPaper({
   date = "06 Oct, 2026",
   startDate = "06 Oct, 2026",
   endDate = "",
+  durationMonths = null,
+  probationMonths = 0,
+  probationEndDate = "",
+  probationContent = "",
+  compensation = "",
   isOngoing = true,
   field = "your domain",
   showWatermark = true,
@@ -16,6 +29,26 @@ export function OfficialOfferLetterPaper({
   style = {},
 }) {
   const paperRef = useRef(null);
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const topCurveId = `curveTopTct-${uid}`;
+  const bottomCurveId = `curveBottomTct-${uid}`;
+
+  const kind = normalizeOfferType(offerType);
+  const formattedCompensation = formatMonthlyCompensationToLpa(compensation);
+  const parsedDuration = parseMonthsValue(durationMonths, 0);
+  const durationLabel = parsedDuration > 0 ? formatMonthsLabel(parsedDuration) : "";
+  const parsedProbation = parseMonthsValue(probationMonths, 0);
+  const probationLabel = parsedProbation > 0 ? formatMonthsLabel(parsedProbation) : "";
+  const resolvedProbationText =
+    String(probationContent || "").trim() ||
+    (parsedProbation > 0
+      ? buildDefaultProbationContent({
+          offerType: kind,
+          probationMonths: parsedProbation,
+          startDateDisplay: startDate,
+          probationEndDateDisplay: probationEndDate,
+        })
+      : "");
 
   // Normalize field text so it reads naturally: e.g. "your domain tasks"
   const cleanField = String(field || "your domain")
@@ -186,7 +219,7 @@ export function OfficialOfferLetterPaper({
             textTransform: "uppercase",
           }}
         >
-          INTERNSHIP OFFER LETTER
+          {kind === "work" ? "OFFER LETTER" : "INTERNSHIP OFFER LETTER"}
         </h1>
 
         {/* Date on right */}
@@ -206,68 +239,221 @@ export function OfficialOfferLetterPaper({
 
         {/* Salutation */}
         <div style={{ marginBottom: 18, fontSize: "14.5px", fontWeight: 700, color: "#1e293b" }}>
-          Dear {salutation} {candidateName}
+          Dear {salutation} {candidateName},
         </div>
 
-        {/* Paragraph 1 */}
-        <p
-          style={{
-            fontSize: "clamp(13px, 1.8vw, 14.5px)",
-            lineHeight: 1.8,
-            color: "#334155",
-            textAlign: "justify",
-            textIndent: "42px",
-            marginBottom: 16,
-          }}
-        >
-          We are pleased to confirm your position as a &ldquo;
-          <strong
-            style={{
-              textDecoration: "underline",
-              textUnderlineOffset: "3px",
-              color: "#0f172a",
-              letterSpacing: "0.2px",
-            }}
-          >
-            {role.toUpperCase()}
-          </strong>
-          &rdquo; at &ldquo;
-          <strong style={{ color: "#0f172a" }}>{company}</strong>
-          &rdquo;, Your internship began on{" "}
-          <span style={{ textDecoration: "underline", textUnderlineOffset: "3px", fontWeight: 600 }}>
-            {startDate}
-          </span>
-          {endDate ? ` to ${endDate}` : ""}
-          {isOngoing ? " and is currently ongoing." : "."}
-        </p>
+        {kind === "work" ? (
+          <>
+            {/* Work Offer Paragraph 1 */}
+            <p
+              style={{
+                fontSize: "clamp(13px, 1.8vw, 14.5px)",
+                lineHeight: 1.8,
+                color: "#334155",
+                textAlign: "justify",
+                textIndent: "42px",
+                marginBottom: 14,
+              }}
+            >
+              We are pleased to offer you the full-time position of &ldquo;
+              <strong
+                style={{
+                  textDecoration: "underline",
+                  textUnderlineOffset: "3px",
+                  color: "#0f172a",
+                  letterSpacing: "0.2px",
+                }}
+              >
+                {role.toUpperCase()}
+              </strong>
+              &rdquo; in the <strong>{cleanField}</strong> team at &ldquo;
+              <strong style={{ color: "#0f172a" }}>{company}</strong>
+              &rdquo;. Your date of joining will be{" "}
+              <span style={{ textDecoration: "underline", textUnderlineOffset: "3px", fontWeight: 600 }}>
+                {startDate}
+              </span>
+              .
+              {formattedCompensation ? (
+                <>
+                  {" "}
+                  Your annual compensation package (CTC) will be{" "}
+                  <strong style={{ color: "#0f172a" }}>{formattedCompensation}</strong>.
+                </>
+              ) : null}
+            </p>
 
-        {/* Paragraph 2 */}
-        <p
-          style={{
-            fontSize: "clamp(13px, 1.8vw, 14.5px)",
-            lineHeight: 1.8,
-            color: "#334155",
-            textAlign: "justify",
-            marginBottom: 16,
-          }}
-        >
-          During this internship, you are expected to contribute to {cleanField} tasks, assist in coding and debugging
-          activities, and support project requirements as assigned. This internship is designed to enhance your
-          technical skills and provide valuable hands-on industry experience
-        </p>
+            {/* Work Offer Paragraph 2 */}
+            <p
+              style={{
+                fontSize: "clamp(13px, 1.8vw, 14.5px)",
+                lineHeight: 1.8,
+                color: "#334155",
+                textAlign: "justify",
+                marginBottom: 14,
+              }}
+            >
+              In this capacity, you are expected to contribute to {cleanField} deliverables, collaborate with
+              cross-functional teams, maintain high code and quality standards, and fulfill project responsibilities
+              assigned by your reporting manager.
+            </p>
 
-        {/* Paragraph 3 */}
-        <p
-          style={{
-            fontSize: "clamp(13px, 1.8vw, 14.5px)",
-            lineHeight: 1.8,
-            color: "#334155",
-            textAlign: "justify",
-            marginBottom: 28,
-          }}
-        >
-          We appreciate your contribution so far and look forward to your continued dedication and learning.
-        </p>
+            {/* Probation Period Section */}
+            {resolvedProbationText && (
+              <div
+                style={{
+                  background: "#f8fafc",
+                  borderLeft: "3.5px solid #0284c7",
+                  borderRadius: "6px",
+                  padding: "12px 14px",
+                  marginBottom: 16,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 800,
+                    color: "#0f172a",
+                    marginBottom: 4,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.4px",
+                  }}
+                >
+                  Probation Period{probationLabel ? ` (${probationLabel})` : ""}
+                </div>
+                <p
+                  style={{
+                    fontSize: "clamp(12.5px, 1.7vw, 13.8px)",
+                    lineHeight: 1.7,
+                    color: "#334155",
+                    textAlign: "justify",
+                    margin: 0,
+                  }}
+                >
+                  {resolvedProbationText}
+                </p>
+              </div>
+            )}
+
+            {/* Work Offer Paragraph 4 */}
+            <p
+              style={{
+                fontSize: "clamp(13px, 1.8vw, 14.5px)",
+                lineHeight: 1.8,
+                color: "#334155",
+                textAlign: "justify",
+                marginBottom: 26,
+              }}
+            >
+              We are delighted to welcome you to {company} and look forward to a mutually rewarding and successful
+              association. Kindly confirm your acceptance of this offer on or before your joining date.
+            </p>
+          </>
+        ) : (
+          <>
+            {/* Intern Paragraph 1 */}
+            <p
+              style={{
+                fontSize: "clamp(13px, 1.8vw, 14.5px)",
+                lineHeight: 1.8,
+                color: "#334155",
+                textAlign: "justify",
+                textIndent: "42px",
+                marginBottom: 16,
+              }}
+            >
+              We are pleased to confirm your position as a &ldquo;
+              <strong
+                style={{
+                  textDecoration: "underline",
+                  textUnderlineOffset: "3px",
+                  color: "#0f172a",
+                  letterSpacing: "0.2px",
+                }}
+              >
+                {role.toUpperCase()}
+              </strong>
+              &rdquo; at &ldquo;
+              <strong style={{ color: "#0f172a" }}>{company}</strong>
+              &rdquo;{durationLabel ? (
+                <>
+                  {" "}
+                  for a duration of <strong>{durationLabel}</strong>
+                </>
+              ) : null}
+              . Your internship began on{" "}
+              <span style={{ textDecoration: "underline", textUnderlineOffset: "3px", fontWeight: 600 }}>
+                {startDate}
+              </span>
+              {endDate ? ` to ${endDate}` : ""}
+              {isOngoing ? " and is currently ongoing." : "."}
+            </p>
+
+            {/* Intern Paragraph 2 */}
+            <p
+              style={{
+                fontSize: "clamp(13px, 1.8vw, 14.5px)",
+                lineHeight: 1.8,
+                color: "#334155",
+                textAlign: "justify",
+                marginBottom: resolvedProbationText ? 14 : 16,
+              }}
+            >
+              During this internship, you are expected to contribute to {cleanField} tasks, assist in coding and
+              debugging activities, and support project requirements as assigned. This internship is designed to enhance
+              your technical skills and provide valuable hands-on industry experience.
+            </p>
+
+            {/* Intern Probation Period Section (if set) */}
+            {resolvedProbationText && (
+              <div
+                style={{
+                  background: "#f8fafc",
+                  borderLeft: "3.5px solid #0284c7",
+                  borderRadius: "6px",
+                  padding: "12px 14px",
+                  marginBottom: 16,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 800,
+                    color: "#0f172a",
+                    marginBottom: 4,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.4px",
+                  }}
+                >
+                  Probation Period{probationLabel ? ` (${probationLabel})` : ""}
+                </div>
+                <p
+                  style={{
+                    fontSize: "clamp(12.5px, 1.7vw, 13.8px)",
+                    lineHeight: 1.7,
+                    color: "#334155",
+                    textAlign: "justify",
+                    margin: 0,
+                  }}
+                >
+                  {resolvedProbationText}
+                </p>
+              </div>
+            )}
+
+            {/* Intern Paragraph 3 */}
+            <p
+              style={{
+                fontSize: "clamp(13px, 1.8vw, 14.5px)",
+                lineHeight: 1.8,
+                color: "#334155",
+                textAlign: "justify",
+                marginBottom: 28,
+              }}
+            >
+              We appreciate your contribution so far and look forward to your continued dedication and learning.
+            </p>
+          </>
+        )}
 
         {/* Signatures & Official Stamp Row */}
         <div
@@ -337,17 +523,17 @@ export function OfficialOfferLetterPaper({
                 <circle cx="60" cy="60" r="35" fill="none" stroke="#1d4ed8" strokeWidth="1.6" />
 
                 {/* Curved top text: TREND CODE TECHNOLOGY */}
-                <path id="curveTopTct" d="M 18,60 A 42,42 0 1,1 102,60" fill="none" />
+                <path id={topCurveId} d="M 18,60 A 42,42 0 1,1 102,60" fill="none" />
                 <text fill="#1d4ed8" fontSize="8.2" fontWeight="800" letterSpacing="1.1">
-                  <textPath href="#curveTopTct" startOffset="50%" textAnchor="middle">
+                  <textPath href={`#${topCurveId}`} startOffset="50%" textAnchor="middle">
                     ★ TREND CODE TECHNOLOGY ★
                   </textPath>
                 </text>
 
                 {/* Curved bottom text: CBE - 641006 */}
-                <path id="curveBottomTct" d="M 102,60 A 42,42 0 0,1 18,60" fill="none" />
+                <path id={bottomCurveId} d="M 102,60 A 42,42 0 0,1 18,60" fill="none" />
                 <text fill="#1d4ed8" fontSize="7.8" fontWeight="700" letterSpacing="1">
-                  <textPath href="#curveBottomTct" startOffset="50%" textAnchor="middle">
+                  <textPath href={`#${bottomCurveId}`} startOffset="50%" textAnchor="middle">
                     ★ CBE - 641006 ★
                   </textPath>
                 </text>

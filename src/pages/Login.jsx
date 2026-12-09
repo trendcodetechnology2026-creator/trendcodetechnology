@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { postLogin, setSession } from "../api.js";
 import { COMPANY } from "../data/content.js";
 
@@ -95,6 +95,23 @@ export default function Login() {
           <button className="btn btn-primary btn-block btn-lg" disabled={busy}>
             {busy ? "Signing in…" : "Sign In"}
           </button>
+
+          <div
+            style={{
+              marginTop: 14,
+              padding: "10px 14px",
+              borderRadius: 10,
+              background: "#f8fafc",
+              border: "1px solid #e2e8f0",
+              textAlign: "center",
+              fontSize: "13.5px",
+            }}
+          >
+            Staff or Intern?{" "}
+            <Link to="/attendance-login" style={{ fontWeight: 700, color: "#0d6efd" }}>
+              Go to Attendance Login <i className="bi bi-arrow-right"></i>
+            </Link>
+          </div>
 
           <p className="form-note" style={{ textAlign: "center" }}>
             Trouble signing in? Email{" "}
