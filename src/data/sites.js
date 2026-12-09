@@ -46,8 +46,8 @@ export const PATH_DIVISIONS_BOTTOM = [
     badgeColor: "#10b981",
   },
   {
-    key: "consign",
-    title: "TCT CONSIGN SOLUTION",
+    key: "counsel",
+    title: "TCT COUNSEL SOLUTION",
     company: "TREND CODE TECHNOLOGY",
     path: "/hr-services",
     icon: "bi-briefcase-fill",
