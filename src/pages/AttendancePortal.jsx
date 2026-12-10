@@ -423,7 +423,7 @@ export default function AttendancePortal() {
           <span className="eyebrow on-dark">Staff &amp; Intern Portal</span>
           <h1>Employee Attendance Login</h1>
           <p>
-            Sign in with the email and password provided by your admin to mark your daily attendance or request leave.
+            Sign in with the Employee ID and password provided by your admin to mark your daily attendance or request leave.
           </p>
           <ul>
             <li><i className="bi bi-check-circle-fill"></i> One-tap daily attendance check-in</li>
@@ -436,7 +436,7 @@ export default function AttendancePortal() {
           <form className="form-card" onSubmit={handleLogin} noValidate>
             <h3>Staff &amp; Intern Attendance Login</h3>
             <p style={{ color: "var(--muted)", fontSize: 14.5, marginTop: -6 }}>
-              Enter your Employee ID (default password is also your Employee ID).
+              Enter your assigned Employee ID and password to continue.
             </p>
 
             {loginSuccessMsg && (
@@ -458,13 +458,13 @@ export default function AttendancePortal() {
                 required
                 value={employeeId}
                 onChange={(e) => setEmployeeId(e.target.value.toUpperCase())}
-                placeholder="e.g. TCT-EMP-001 or TCT-INT-001"
+                placeholder="Enter your Employee ID"
                 autoComplete="username"
               />
             </div>
 
             <div className="field">
-              <label htmlFor="att-pass">Password <span style={{ fontWeight: 400, fontSize: 12, color: "var(--muted)" }}>(Default: Employee ID)</span></label>
+              <label htmlFor="att-pass">Password</label>
               <div className="password-field">
                 <input
                   id="att-pass"
@@ -472,7 +472,8 @@ export default function AttendancePortal() {
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="e.g. TCT-EMP-001"
+                  placeholder="Enter your password"
+                  autoComplete="current-password"
                 />
                 <button
                   className="password-toggle"
