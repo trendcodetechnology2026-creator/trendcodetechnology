@@ -18,6 +18,8 @@ import {
   parseMonthsValue,
 } from "../shared/offer.js";
 import { sendWhatsApp, whatsappMode } from "./whatsapp.js";
+import { parseAdminListQuery, paginateArray, buildListPagePipeline, pageEnvelope } from "./admin-pagination.js";
+import { readListSnapshot, invalidateListSnapshot } from "./list-snapshot.js";
 
 // load server/.env if present (email notifications). Values already set in
 // the environment (Vercel dashboard env vars) always win — dotenv never
@@ -43,7 +45,16 @@ app.use((_req, res, next) => {
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   next();
 });
-app.use(express.json({ limit: "100kb" }));
+const defaultJsonParser = express.json({ limit: "100kb" });
+app.use((req, res, next) => {
+  if (
+    req.path.startsWith("/api/admin/attendance/members") ||
+    req.path === "/api/admin/finance/import"
+  ) {
+    return next();
+  }
+  return defaultJsonParser(req, res, next);
+});
 
 // ---------- storage ----------
 // Three backends, picked automatically:
@@ -70,7 +81,10 @@ const FILES = {
   expenses: path.join(DATA_DIR, "expenses.json"),
   team: path.join(DATA_DIR, "team.json"),
   attendance: path.join(DATA_DIR, "attendance.json"),
+  workReports: path.join(DATA_DIR, "work-reports.json"),
   memberSessions: path.join(DATA_DIR, "member-sessions.json"),
+  financeConfig: path.join(DATA_DIR, "finance-config.json"),
+  financeSessions: path.join(DATA_DIR, "finance-sessions.json"),
 };
 // A developer machine can hold the real connection string (server/.env) without
 // its own test submissions landing in the live database: locally the file store
@@ -103,7 +117,10 @@ const MEMORY = {
   expenses: [],
   team: [],
   attendance: [],
+  workReports: [],
   memberSessions: [],
+  financeConfig: [],
+  financeSessions: [],
   authlog: [],
   sessions: [],
 };
@@ -270,6 +287,7 @@ async function listGet(file) {
 }
 
 async function listSet(file, list) {
+  invalidateListSnapshot(file);
   const key = listKey(file);
   const db = await getDb({ fresh: true }); // write: prefer the DB over memory
   if (db) {
@@ -328,6 +346,50 @@ async function listAppend(file, item, max = 0) {
 const readList = (file) => listGet(file);
 const writeList = (file, list) => listSet(file, list);
 const appendList = (file, item, max = 0) => listAppend(file, item, max);
+
+async function readAdminPage(file, options) {
+  const key = listKey(file);
+  const db = await getDb();
+  if (db) {
+    const [result] = await db.collection("lists").aggregate(buildListPagePipeline(key, options), {
+      maxTimeMS: 10000,
+      collation: { locale: "simple" },
+    }).toArray();
+    return pageEnvelope(result?.rows || [], result?.count?.[0]?.value || 0, options);
+  }
+  const rows = IS_SERVERLESS ? MEMORY[key] || [] : await readListSnapshot(file);
+  return paginateArray(rows, key, options);
+}
+
+// Legacy callers keep their array response; the dashboard opts into bounded pages.
+function adminListRoute(file, { map = (row) => row, legacyLimit = 0, seed } = {}) {
+  return async (req, res, next) => {
+    try {
+      const options = parseAdminListQuery(req.query);
+      res.setHeader("Cache-Control", "private, no-store");
+      if (seed) {
+        const db = await getDb();
+        if (db) {
+          await db.collection("lists").updateOne(
+            { _id: listKey(file) }, { $setOnInsert: { items: seed } }, { upsert: true }
+          );
+        } else if (!IS_SERVERLESS && !fs.existsSync(file)) {
+          await listSet(file, [...seed]);
+        }
+      }
+      if (options.paged) {
+        const page = await readAdminPage(file, options);
+        return res.json({ ...page, items: page.items.map(map) });
+      }
+      let rows = (await readList(file)).sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+      if (legacyLimit) rows = rows.slice(0, legacyLimit);
+      return res.json(rows.map(map));
+    } catch (error) {
+      if (error.status === 400) return res.status(400).json({ error: error.message });
+      next(error);
+    }
+  };
+}
 
 // Reads list, initializing with defaultSeed ONLY if the key/file has never been created.
 // If the collection or file exists with 0 items ([]), it honors the empty list and never resurrects seeds.
@@ -1271,13 +1333,7 @@ app.post("/api/tour-enquiries", rateLimitPublic(), async (req, res) => {
   });
 });
 
-app.get("/api/admin/tour-enquiries", requireAdmin, async (_req, res) => {
-  res.json(
-    (await readList(FILES["tour-enquiries"]))
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
-      .slice(0, 200)
-  );
-});
+app.get("/api/admin/tour-enquiries", requireAdmin, adminListRoute(FILES["tour-enquiries"], { legacyLimit: 200 }));
 
 app.delete("/api/admin/tour-enquiries", requireAdmin, async (req, res) => {
   const { id } = req.body || {};
@@ -1362,6 +1418,8 @@ app.get("/api/gallery", async (_req, res) => {
 });
 
 // POST /api/admin/gallery (admin upload / post)
+app.get("/api/admin/gallery", requireAdmin, adminListRoute(FILES.gallery, { seed: SEED_GALLERY }));
+
 app.post(
   "/api/admin/gallery",
   requireAdmin,
@@ -1627,20 +1685,17 @@ function resumeLinkKey(file) {
     crypto.createHash("sha256").update(`${file}|${RESUME_KEY_SECRET}|${prev}`).digest("hex").slice(0, 32);
 }
 
-app.get("/api/admin/applications", requireAdmin, async (req, res) => {
-  const list = (await readList(FILES.applications)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  const withLinks = list.map((a) => {
-    const rec = { ...a };
-    delete rec.resumeData; // base64 copy never goes over the list API
-    return {
-      ...rec,
-      resumeUrl: rec.resumeFile && RESUME_KEY_SECRET
-        ? `/api/admin/resume/${encodeURIComponent(rec.resumeFile)}?key=${resumeLinkKey(rec.resumeFile)}`
-        : null,
-    };
-  });
-  res.json(withLinks);
-});
+function withResumeLink(application) {
+  const { resumeData, ...rec } = application;
+  return {
+    ...rec,
+    resumeUrl: rec.resumeFile && RESUME_KEY_SECRET
+      ? `/api/admin/resume/${encodeURIComponent(rec.resumeFile)}?key=${resumeLinkKey(rec.resumeFile)}`
+      : null,
+  };
+}
+
+app.get("/api/admin/applications", requireAdmin, adminListRoute(FILES.applications, { map: withResumeLink }));
 
 // ---------- admin auth: sessions, login activity, force-logout ----------
 const FILES_AUTHLOG = path.join(DATA_DIR, "authlog.json");
@@ -1671,9 +1726,22 @@ async function createSession(req, email) {
     createdAt: new Date().toISOString(),
     lastSeenAt: new Date().toISOString(),
   };
-  await appendList(FILES_SESSIONS, session);
   // prune expired (older than TTL) — keeps the list small
   const cutoff = Date.now() - SESSION_TTL_HOURS * 3600 * 1000;
+  const db = await getDb({ fresh: true });
+  if (db) {
+    // One atomic update avoids fetching/rewriting every session during login.
+    await db.collection("lists").updateOne({ _id: listKey(FILES_SESSIONS) }, [{
+      $set: { items: { $concatArrays: [
+        { $filter: { input: { $ifNull: ["$items", []] }, as: "session", cond: {
+          $gt: ["$$session.createdAt", new Date(cutoff).toISOString()],
+        } } },
+        { $literal: [session] },
+      ] } },
+    }], { upsert: true });
+    return token;
+  }
+  await appendList(FILES_SESSIONS, session);
   const kept = (await readSessions()).filter(
     (s) => new Date(s.createdAt).getTime() > cutoff
   );
@@ -1688,6 +1756,23 @@ const SESSION_TOUCH_MS = 60_000;
 async function getSession(token) {
   if (!token) return null;
   const cutoff = Date.now() - SESSION_TTL_HOURS * 3600 * 1000;
+  const db = await getDb();
+  if (db) {
+    const match = { token, createdAt: { $gt: new Date(cutoff).toISOString() } };
+    const doc = await db.collection("lists").findOne(
+      { _id: listKey(FILES_SESSIONS) }, { projection: { items: { $elemMatch: match } } }
+    );
+    const found = doc?.items?.[0];
+    if (!found) return null;
+    if (Date.now() - new Date(found.lastSeenAt || found.createdAt).getTime() > SESSION_TOUCH_MS) {
+      found.lastSeenAt = new Date().toISOString();
+      await db.collection("lists").updateOne(
+        { _id: listKey(FILES_SESSIONS), items: { $elemMatch: match } },
+        { $set: { "items.$.lastSeenAt": found.lastSeenAt } }
+      );
+    }
+    return found;
+  }
   const list = (await readSessions()).filter(
     (s) => new Date(s.createdAt).getTime() > cutoff
   );
@@ -1703,6 +1788,13 @@ async function getSession(token) {
 }
 
 async function revokeSession(token) {
+  const db = await getDb({ fresh: true });
+  if (db) {
+    await db.collection("lists").updateOne(
+      { _id: listKey(FILES_SESSIONS) }, { $pull: { items: { token } } }
+    );
+    return;
+  }
   const list = (await readSessions()).filter((s) => s.token !== token);
   await writeSessions(list);
 }
@@ -1791,7 +1883,7 @@ function geoLookupAsync(ip) {
   }
   geoCache.set(ip, { city: null, region: null, country: null, flag: null, fetchedAt: Date.now() }); // in-flight marker
   const timeout = AbortSignal.timeout ? AbortSignal.timeout(2500) : undefined;
-  fetch(`http://ip-api.com/json/${ip}?fields=city,regionName,country,countryCode`)
+  fetch(`http://ip-api.com/json/${ip}?fields=city,regionName,country,countryCode`, { signal: timeout })
     .then((r) => r.json())
     .then((g) => {
       if (g && g.country) {
@@ -1869,7 +1961,7 @@ app.post("/api/login", async (req, res) => {
   // Cryptographically secure bcrypt verification with random salting (10 rounds)
   const hasValidAdminHash = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(String(ADMIN_PASS_HASH || ""));
   const passOk =
-    hasValidAdminHash && bcrypt.compareSync(password, ADMIN_PASS_HASH);
+    hasValidAdminHash && await bcrypt.compare(password, ADMIN_PASS_HASH);
 
   if (email.toLowerCase() === ADMIN_USER.toLowerCase() && passOk) {
     const token = await createSession(req, ADMIN_USER);
@@ -2054,52 +2146,25 @@ app.post(
   }
 );
 
-app.get("/api/admin/internships", requireAdmin, async (_req, res) => {
-  const list = (await readList(FILES.internships)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  const withLinks = list.map((a) => {
-    const rec = { ...a };
-    delete rec.resumeData; // base64 copy never goes over the list API
-    return {
-      ...rec,
-      resumeUrl: rec.resumeFile && RESUME_KEY_SECRET
-        ? `/api/admin/resume/${encodeURIComponent(rec.resumeFile)}?key=${resumeLinkKey(rec.resumeFile)}`
-        : null,
-    };
-  });
-  res.json(withLinks);
-});
+app.get("/api/admin/internships", requireAdmin, adminListRoute(FILES.internships, { map: withResumeLink }));
 
-app.get("/api/admin/authlog", requireAdmin, async (_req, res) => {
-  const list = (await readAuthLog())
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
-    .map((e) => {
-      // enrich older entries with freshly-resolved geo data
-      geoLookupAsync(e.ip);
-      return {
-        ...e,
-        location: locationText(lookupLocation(e.ip) || e.location),
-        // older entries stored the raw UA in `device` — parse it nicely
-        device: deviceSummary(e.userAgent || e.device),
-      };
-    })
-    .slice(0, 100)
-    .map((e) => ({ ...e, deviceSummary: deviceSummary(e.device) }));
-  res.json(list);
-});
+app.get("/api/admin/authlog", requireAdmin, adminListRoute(FILES_AUTHLOG, {
+  legacyLimit: 100,
+  map: (entry) => {
+    geoLookupAsync(entry.ip);
+    const device = entry.userAgent ? deviceSummary(entry.userAgent) : entry.device || deviceSummary("");
+    return { ...entry, location: locationText(lookupLocation(entry.ip) || entry.location), device, deviceSummary: device };
+  },
+}));
 
-app.get("/api/admin/leads", requireAdmin, async (_req, res) => {
-  res.json((await readList(FILES.leads)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)));
-});
+app.get("/api/admin/leads", requireAdmin, adminListRoute(FILES.leads));
 
 app.get("/api/admin/messages", requireAdmin, async (_req, res) => {
   res.json((await readList(FILES.messages)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)));
 });
 
 // ---------- Admin: Offer Letters ----------
-app.get("/api/admin/offers", requireAdmin, async (_req, res) => {
-  const list = (await readList(FILES.offers)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  res.json(list);
-});
+app.get("/api/admin/offers", requireAdmin, adminListRoute(FILES.offers));
 
 app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
   const {
@@ -2679,7 +2744,121 @@ function sanitizeExpensePayload(body, adminUser, source = "manual") {
   };
 }
 
-app.get("/api/admin/expenses", requireAdmin, async (_req, res) => {
+// ---------- Finance Vault Lock (Secondary Admin Lock for Finance) ----------
+const FINANCE_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const DEFAULT_FINANCE_PASS = (process.env.FINANCE_LOCK_PASS || "TCT@2026").trim();
+let __defaultFinanceHash = null;
+
+async function getFinanceLockHash() {
+  const list = await readList(FILES.financeConfig);
+  const rec = list.find((c) => c && c.key === "finance_lock" && c.hash);
+  if (rec) return { hash: rec.hash, isCustom: true };
+  if (!__defaultFinanceHash) {
+    __defaultFinanceHash = bcrypt.hashSync(DEFAULT_FINANCE_PASS, 10);
+  }
+  return { hash: __defaultFinanceHash, isCustom: false };
+}
+
+async function getFinanceSession(token) {
+  if (!token) return null;
+  const list = await readList(FILES.financeSessions);
+  const now = Date.now();
+  return list.find((s) => s.token === token && s.expiresAt > now) || null;
+}
+
+async function requireFinanceLock(req, res, next) {
+  try {
+    const token = String(req.headers["x-finance-token"] || "").trim();
+    const session = await getFinanceSession(token);
+    if (!session) {
+      return res.status(423).json({
+        error: "Finance Vault is locked. Please enter your Finance Passcode.",
+        financeLocked: true,
+      });
+    }
+    req.financeSession = session;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+app.get("/api/admin/finance/lock-status", requireAdmin, async (req, res) => {
+  const token = String(req.headers["x-finance-token"] || "").trim();
+  const [session, cfg] = await Promise.all([
+    getFinanceSession(token),
+    getFinanceLockHash(),
+  ]);
+  res.json({
+    ok: true,
+    unlocked: Boolean(session),
+    isCustomPass: cfg.isCustom,
+  });
+});
+
+app.post("/api/admin/finance/unlock", requireAdmin, async (req, res) => {
+  const passcode = String(req.body?.passcode || "");
+  if (!passcode) {
+    return res.status(400).json({ error: "Finance passcode is required." });
+  }
+  const { hash } = await getFinanceLockHash();
+  if (!bcrypt.compareSync(passcode, hash)) {
+    return res.status(401).json({ error: "Incorrect Finance passcode." });
+  }
+  const token = `fin_${crypto.randomBytes(24).toString("hex")}`;
+  const session = {
+    token,
+    user: req.adminSession?.user || "admin",
+    expiresAt: Date.now() + FINANCE_SESSION_TTL_MS,
+    createdAt: new Date().toISOString(),
+  };
+  const existing = await readList(FILES.financeSessions);
+  const pruned = existing.filter((s) => s.expiresAt > Date.now());
+  pruned.unshift(session);
+  await writeList(FILES.financeSessions, pruned.slice(0, 100));
+  res.json({ ok: true, financeToken: token });
+});
+
+app.post("/api/admin/finance/lock", requireAdmin, async (req, res) => {
+  const token = String(req.headers["x-finance-token"] || "").trim();
+  if (token) {
+    const list = await readList(FILES.financeSessions);
+    await writeList(
+      FILES.financeSessions,
+      list.filter((s) => s.token !== token)
+    );
+  }
+  res.json({ ok: true });
+});
+
+app.post("/api/admin/finance/change-lock", requireAdmin, requireFinanceLock, async (req, res) => {
+  const currentPasscode = String(req.body?.currentPasscode || "");
+  const newPasscode = String(req.body?.newPasscode || "").trim();
+  if (!currentPasscode || !newPasscode) {
+    return res.status(400).json({ error: "Current and new finance passcodes are required." });
+  }
+  if (newPasscode.length < 4) {
+    return res.status(400).json({ error: "New finance passcode must be at least 4 characters." });
+  }
+  const { hash } = await getFinanceLockHash();
+  if (!bcrypt.compareSync(currentPasscode, hash)) {
+    return res.status(401).json({ error: "Current finance passcode is incorrect." });
+  }
+  const nextHash = bcrypt.hashSync(newPasscode, 10);
+  const list = await readList(FILES.financeConfig);
+  const filtered = list.filter((c) => c && c.key !== "finance_lock");
+  filtered.unshift({
+    id: "finance_lock",
+    key: "finance_lock",
+    hash: nextHash,
+    updatedBy: req.adminSession?.user || "admin",
+    updatedAt: new Date().toISOString(),
+  });
+  await writeList(FILES.financeConfig, filtered);
+  res.json({ ok: true, message: "Finance lock passcode updated successfully!" });
+});
+
+app.get("/api/admin/expenses", requireAdmin, requireFinanceLock, async (_req, res) => {
   const list = await readList(FILES.expenses);
   const sorted = [...list].sort((a, b) => {
     const dCmp = String(b.date || "").localeCompare(String(a.date || ""));
@@ -2689,7 +2868,7 @@ app.get("/api/admin/expenses", requireAdmin, async (_req, res) => {
   res.json(sorted);
 });
 
-app.post("/api/admin/expenses", requireAdmin, async (req, res) => {
+app.post("/api/admin/expenses", requireAdmin, requireFinanceLock, async (req, res) => {
   const parsed = sanitizeExpensePayload(req.body, req.adminSession?.user, "manual");
   if (parsed.error) return res.status(400).json({ error: parsed.error });
   await appendList(FILES.expenses, parsed.record);
@@ -2700,6 +2879,7 @@ app.post(
   "/api/admin/expenses/import",
   express.json({ limit: "3mb" }),
   requireAdmin,
+  requireFinanceLock,
   async (req, res) => {
     const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
     if (!rows.length) {
@@ -2738,7 +2918,7 @@ app.post(
   }
 );
 
-app.put("/api/admin/expenses/:id", requireAdmin, async (req, res) => {
+app.put("/api/admin/expenses/:id", requireAdmin, requireFinanceLock, async (req, res) => {
   const targetId = String(req.params.id || "").trim();
   if (!targetId) return res.status(400).json({ error: "Expense ID is required." });
 
@@ -2761,7 +2941,7 @@ app.put("/api/admin/expenses/:id", requireAdmin, async (req, res) => {
   res.json({ ok: true, item: updated });
 });
 
-app.delete("/api/admin/expenses/:id?", requireAdmin, async (req, res) => {
+app.delete("/api/admin/expenses/:id?", requireAdmin, requireFinanceLock, async (req, res) => {
   try {
     const rawId = req.params.id || (req.body && req.body.id) || (req.query && req.query.id);
     if (!rawId) return res.status(400).json({ error: "Expense ID is required." });
@@ -2794,12 +2974,25 @@ function normalizeAttendanceDate(raw) {
   return new Date().toISOString().slice(0, 10);
 }
 
+function normalizeMemberPhoto(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s)) {
+    return s.length <= 650000 ? s : "";
+  }
+  if (/^https?:\/\/\S+$/i.test(s) || /^\/uploads\/\S+$/i.test(s)) {
+    return s.slice(0, 600);
+  }
+  return "";
+}
+
 function sanitizeMemberForResponse(m) {
   if (!m) return null;
   const { passwordHash, ...rest } = m;
   return {
     ...rest,
-    hasLogin: Boolean(m.email && passwordHash),
+    photo: m.photo || "",
+    hasLogin: Boolean((m.employeeId || m.email) && passwordHash),
   };
 }
 
@@ -2980,21 +3173,61 @@ async function syncAutoAttendanceRules() {
 if (!IS_SERVERLESS) {
   setInterval(() => {
     syncAutoAttendanceRules().catch(() => {});
-  }, 60 * 1000);
+  }, 60 * 1000).unref();
+}
+
+function generateEmployeeId(existingMembers, type) {
+  const prefix = type === "intern" ? "TCT-INT-" : "TCT-EMP-";
+  let maxNum = 0;
+  for (const m of existingMembers || []) {
+    const empId = String(m.employeeId || "").toUpperCase();
+    if (empId.startsWith(prefix)) {
+      const n = parseInt(empId.slice(prefix.length), 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `${prefix}${String(maxNum + 1).padStart(3, "0")}`;
 }
 
 app.get("/api/admin/attendance", requireAdmin, async (_req, res) => {
   const { members, records } = await syncAutoAttendanceRules();
-  const sortedMembers = [...members]
-    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")))
-    .map(sanitizeMemberForResponse);
-  const sortedRecords = [...records].sort((a, b) =>
+  // Ensure any legacy members without an employeeId receive one automatically
+  let updatedIds = false;
+  const normalizedMembers = [...members];
+  for (let i = 0; i < normalizedMembers.length; i += 1) {
+    if (!normalizedMembers[i].employeeId || !normalizedMembers[i].passwordHash) {
+      const empId =
+        normalizedMembers[i].employeeId ||
+        generateEmployeeId(normalizedMembers, normalizedMembers[i].type);
+      normalizedMembers[i] = {
+        ...normalizedMembers[i],
+        employeeId: empId,
+        passwordHash: normalizedMembers[i].passwordHash || bcrypt.hashSync(empId, 10),
+      };
+      updatedIds = true;
+    }
+  }
+  if (updatedIds) {
+    await writeList(FILES.team, normalizedMembers);
+  }
+  const [sortedMembers, sortedRecords, workReports] = await Promise.all([
+    Promise.resolve(
+      [...normalizedMembers]
+        .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")))
+        .map(sanitizeMemberForResponse)
+    ),
+    Promise.resolve(
+      [...records].sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+    ),
+    readList(FILES.workReports),
+  ]);
+  const sortedWorkReports = [...workReports].sort((a, b) =>
     String(b.date || "").localeCompare(String(a.date || ""))
   );
-  res.json({ members: sortedMembers, records: sortedRecords });
+  res.json({ members: sortedMembers, records: sortedRecords, workReports: sortedWorkReports });
 });
 
-app.post("/api/admin/attendance/members", requireAdmin, async (req, res) => {
+app.post("/api/admin/attendance/members", express.json({ limit: "2mb" }), requireAdmin, async (req, res) => {
   const name = String(req.body?.name || "").trim().slice(0, 100);
   if (!name) return res.status(400).json({ error: "Member name is required." });
 
@@ -3005,6 +3238,10 @@ app.post("/api/admin/attendance/members", requireAdmin, async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 120);
   const password = String(req.body?.password || "");
   const shift = String(req.body?.shift || "10:00 AM – 06:00 PM").trim().slice(0, 60);
+  const photo = normalizeMemberPhoto(req.body?.photo);
+  const dob = String(req.body?.dob || "").trim().slice(0, 40);
+  const bloodGroup = String(req.body?.bloodGroup || "").trim().slice(0, 30);
+  const address = String(req.body?.address || "").trim().slice(0, 300);
 
   if (email && !VALID_EMAIL.test(email)) {
     return res.status(400).json({ error: "Please enter a valid email address." });
@@ -3018,16 +3255,30 @@ app.post("/api/admin/attendance/members", requireAdmin, async (req, res) => {
     return res.status(409).json({ error: "Another member already uses this login email." });
   }
 
+  const requestedEmpId = String(req.body?.employeeId || "").trim().toUpperCase().slice(0, 32);
+  const employeeId = requestedEmpId || generateEmployeeId(existing, type);
+  if (existing.some((m) => String(m.employeeId || "").toUpperCase() === employeeId)) {
+    return res.status(409).json({ error: `Employee ID ${employeeId} already exists.` });
+  }
+
+  // Default password = Employee ID when password is left blank
+  const effectivePassword = password || employeeId;
+
   const now = new Date().toISOString();
   const item = {
     id: `mem-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    employeeId,
     name,
     type,
     role: role || (type === "intern" ? "Intern" : "Team Member"),
     department,
     phone,
     email,
-    passwordHash: password ? bcrypt.hashSync(password, 10) : "",
+    photo,
+    dob,
+    bloodGroup,
+    address,
+    passwordHash: bcrypt.hashSync(effectivePassword, 10),
     shift,
     active: true,
     createdAt: now,
@@ -3038,7 +3289,105 @@ app.post("/api/admin/attendance/members", requireAdmin, async (req, res) => {
   res.status(201).json({ ok: true, item: sanitizeMemberForResponse(item) });
 });
 
-app.put("/api/admin/attendance/members/:id", requireAdmin, async (req, res) => {
+app.post("/api/admin/attendance/members/bulk", express.json({ limit: "15mb" }), requireAdmin, async (req, res) => {
+  const rows = Array.isArray(req.body?.members) ? req.body.members : [];
+  if (!rows.length) {
+    return res.status(400).json({ error: "No members provided for bulk import." });
+  }
+  if (rows.length > 500) {
+    return res.status(400).json({ error: "Maximum 500 members can be imported at once." });
+  }
+
+  const currentList = await readList(FILES.team);
+  const existingEmails = new Set(
+    currentList.map((m) => String(m.email || "").trim().toLowerCase()).filter(Boolean)
+  );
+  const existingEmpIds = new Set(
+    currentList.map((m) => String(m.employeeId || "").trim().toUpperCase()).filter(Boolean)
+  );
+
+  const added = [];
+  const skipped = [];
+  const now = new Date().toISOString();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const raw = rows[i] || {};
+    const name = String(raw.name || "").trim().slice(0, 100);
+    if (!name) {
+      skipped.push({ row: i + 1, name: "", reason: "Missing name" });
+      continue;
+    }
+
+    const type = normalizeMemberType(raw.type);
+    const role = String(raw.role || "").trim().slice(0, 100);
+    const department = String(raw.department || "").trim().slice(0, 80);
+    const phone = String(raw.phone || "").trim().slice(0, 30);
+    const email = String(raw.email || "").trim().toLowerCase().slice(0, 120);
+    const shift = String(raw.shift || "10:00 AM – 06:00 PM").trim().slice(0, 60);
+    const password = String(raw.password || "").trim();
+    const photo = normalizeMemberPhoto(raw.photo);
+    const dob = String(raw.dob || "").trim().slice(0, 40);
+    const bloodGroup = String(raw.bloodGroup || "").trim().slice(0, 30);
+    const address = String(raw.address || "").trim().slice(0, 300);
+
+    if (email && !VALID_EMAIL.test(email)) {
+      skipped.push({ row: i + 1, name, reason: `Invalid email: ${email}` });
+      continue;
+    }
+    if (email && existingEmails.has(email)) {
+      skipped.push({ row: i + 1, name, reason: `Duplicate email: ${email}` });
+      continue;
+    }
+
+    const requestedEmpId = String(raw.employeeId || "").trim().toUpperCase().slice(0, 32);
+    if (requestedEmpId && existingEmpIds.has(requestedEmpId)) {
+      skipped.push({ row: i + 1, name, reason: `Duplicate Employee ID: ${requestedEmpId}` });
+      continue;
+    }
+
+    const employeeId = requestedEmpId || generateEmployeeId(currentList, type);
+    const effectivePassword = password.length >= 4 ? password : employeeId;
+
+    const item = {
+      id: `mem-${Date.now()}-${i}-${Math.floor(100 + Math.random() * 900)}`,
+      employeeId,
+      name,
+      type,
+      role: role || (type === "intern" ? "Intern" : "Team Member"),
+      department,
+      phone,
+      email,
+      photo,
+      dob,
+      bloodGroup,
+      address,
+      passwordHash: bcrypt.hashSync(effectivePassword, 10),
+      shift,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    currentList.push(item);
+    if (email) existingEmails.add(email);
+    existingEmpIds.add(employeeId);
+    added.push(sanitizeMemberForResponse(item));
+  }
+
+  if (added.length > 0) {
+    await writeList(FILES.team, currentList);
+  }
+
+  res.status(201).json({
+    ok: true,
+    addedCount: added.length,
+    skippedCount: skipped.length,
+    added,
+    skipped,
+  });
+});
+
+app.put("/api/admin/attendance/members/:id", express.json({ limit: "2mb" }), requireAdmin, async (req, res) => {
   const targetId = String(req.params.id || "").trim();
   if (!targetId) return res.status(400).json({ error: "Member ID is required." });
 
@@ -3063,20 +3412,31 @@ app.put("/api/admin/attendance/members/:id", requireAdmin, async (req, res) => {
     return res.status(409).json({ error: "Another member already uses this login email." });
   }
 
+  const resetPasswordToId = Boolean(req.body?.resetPasswordToId);
   const nextPass = String(req.body?.password || "");
   if (nextPass && nextPass.length < 4) {
     return res.status(400).json({ error: "Password must be at least 4 characters." });
   }
 
+  const empIdForPass = list[idx].employeeId || generateEmployeeId(list, list[idx].type);
   const updated = {
     ...list[idx],
+    employeeId: empIdForPass,
     name,
     type: req.body?.type !== undefined ? normalizeMemberType(req.body.type) : list[idx].type,
     role: req.body?.role !== undefined ? String(req.body.role).trim().slice(0, 100) : list[idx].role,
     department: req.body?.department !== undefined ? String(req.body.department).trim().slice(0, 80) : list[idx].department,
     phone: req.body?.phone !== undefined ? String(req.body.phone).trim().slice(0, 30) : list[idx].phone,
     email: nextEmail,
-    passwordHash: nextPass ? bcrypt.hashSync(nextPass, 10) : list[idx].passwordHash || "",
+    photo: req.body?.photo !== undefined ? normalizeMemberPhoto(req.body.photo) : list[idx].photo || "",
+    dob: req.body?.dob !== undefined ? String(req.body.dob).trim().slice(0, 40) : list[idx].dob || "",
+    bloodGroup: req.body?.bloodGroup !== undefined ? String(req.body.bloodGroup).trim().slice(0, 30) : list[idx].bloodGroup || "",
+    address: req.body?.address !== undefined ? String(req.body.address).trim().slice(0, 300) : list[idx].address || "",
+    passwordHash: resetPasswordToId
+      ? bcrypt.hashSync(empIdForPass, 10)
+      : nextPass
+      ? bcrypt.hashSync(nextPass, 10)
+      : list[idx].passwordHash || bcrypt.hashSync(empIdForPass, 10),
     shift: req.body?.shift !== undefined ? String(req.body.shift).trim().slice(0, 60) : list[idx].shift,
     active: req.body?.active !== undefined ? Boolean(req.body.active) : list[idx].active !== false,
     updatedAt: new Date().toISOString(),
@@ -3087,7 +3447,7 @@ app.put("/api/admin/attendance/members/:id", requireAdmin, async (req, res) => {
   res.json({ ok: true, item: sanitizeMemberForResponse(updated) });
 });
 
-app.delete("/api/admin/attendance/members/:id?", requireAdmin, async (req, res) => {
+app.delete("/api/admin/attendance/members/:id?", defaultJsonParser, requireAdmin, async (req, res) => {
   const targetId = String(req.params.id || req.body?.id || req.query?.id || "").trim();
   if (!targetId) return res.status(400).json({ error: "Member ID is required." });
 
@@ -3203,18 +3563,24 @@ async function requireMember(req, res, next) {
 }
 
 app.post("/api/attendance/login", rateLimitPublic(25, 15 * 60 * 1000), async (req, res) => {
-  const email = String(req.body?.email || "").trim().toLowerCase();
+  const rawLoginId = String(req.body?.employeeId || req.body?.loginId || req.body?.email || "").trim().toLowerCase();
   const password = String(req.body?.password || "");
-  if (!email || !password) {
-    return res.status(400).json({ error: "Email and password are required." });
+  if (!rawLoginId || !password) {
+    return res.status(400).json({ error: "Employee ID and password are required." });
   }
 
   const team = await readList(FILES.team);
   const member = team.find(
-    (m) => m.active !== false && String(m.email || "").toLowerCase() === email && m.passwordHash
+    (m) =>
+      m.active !== false &&
+      (String(m.employeeId || "").toLowerCase() === rawLoginId ||
+        (m.email && String(m.email).toLowerCase() === rawLoginId))
   );
-  if (!member || !bcrypt.compareSync(password, member.passwordHash)) {
-    return res.status(401).json({ error: "Invalid email or password." });
+  const hasPass = Boolean(member?.passwordHash);
+  const defaultMatches =
+    member && !hasPass && member.employeeId && password === member.employeeId;
+  if (!member || !(hasPass ? bcrypt.compareSync(password, member.passwordHash) : defaultMatches)) {
+    return res.status(401).json({ error: "Invalid Employee ID or password." });
   }
 
   const token = `mem_${crypto.randomBytes(24).toString("hex")}`;
@@ -3255,12 +3621,53 @@ app.post("/api/attendance/logout", async (req, res) => {
   res.json({ ok: true });
 });
 
+app.post("/api/attendance/me/change-password", requireMember, async (req, res) => {
+  const currentPassword = String(req.body?.currentPassword || "");
+  const newPassword = String(req.body?.newPassword || "");
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: "Current password and new password are required." });
+  }
+  if (newPassword.length < 4) {
+    return res.status(400).json({ error: "New password must be at least 4 characters." });
+  }
+
+  const team = await readList(FILES.team);
+  const idx = team.findIndex((m) => m.id === req.member.id);
+  if (idx === -1) {
+    return res.status(404).json({ error: "Member account not found." });
+  }
+  const existingHash = team[idx].passwordHash;
+  const matches = existingHash
+    ? bcrypt.compareSync(currentPassword, existingHash)
+    : currentPassword === team[idx].employeeId;
+  if (!matches) {
+    return res.status(401).json({ error: "Current password is incorrect." });
+  }
+
+  team[idx] = {
+    ...team[idx],
+    passwordHash: bcrypt.hashSync(newPassword, 10),
+    passwordCustomized: true,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeList(FILES.team, team);
+  res.json({ ok: true, message: "Password updated successfully!" });
+});
+
 app.get("/api/attendance/me", requireMember, async (req, res) => {
-  const { records: all, nowInfo } = await syncAutoAttendanceRules();
+  const [{ records: all, nowInfo }, allWorkReports] = await Promise.all([
+    syncAutoAttendanceRules(),
+    readList(FILES.workReports),
+  ]);
   const history = all
     .filter((r) => r.memberId === req.member.id)
     .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
   const todayRecord = history.find((r) => r.date === nowInfo.date) || null;
+  const workReports = allWorkReports
+    .filter((w) => w.memberId === req.member.id)
+    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const todayWorkReport = workReports.find((w) => w.date === nowInfo.date) || null;
+
   res.json({
     ok: true,
     member: req.member,
@@ -3269,6 +3676,88 @@ app.get("/api/attendance/me", requireMember, async (req, res) => {
     todayDate: nowInfo.date,
     todayRecord,
     history: history.slice(0, 60),
+    todayWorkReport,
+    workReports: workReports.slice(0, 60),
+  });
+});
+
+function sanitizeWorkLinks(rawLinks) {
+  const arr = Array.isArray(rawLinks)
+    ? rawLinks
+    : String(rawLinks || "")
+        .split(/[\n,]+/)
+        .map((s) => s.trim());
+  const clean = [];
+  for (const item of arr) {
+    if (!item) continue;
+    let candidate = String(item).trim();
+    if (!/^https?:\/\//i.test(candidate)) {
+      if (/^[a-z0-9.-]+\.[a-z]{2,}/i.test(candidate)) {
+        candidate = `https://${candidate}`;
+      } else {
+        continue;
+      }
+    }
+    try {
+      const u = new URL(candidate);
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        const href = u.toString();
+        if (!clean.includes(href)) clean.push(href);
+      }
+    } catch {
+      /* ignore invalid URL */
+    }
+    if (clean.length >= 10) break;
+  }
+  return clean;
+}
+
+app.post("/api/attendance/me/work-report", requireMember, async (req, res) => {
+  const slot = String(req.body?.slot || "").trim().toLowerCase();
+  const summary = String(req.body?.summary || "").trim().slice(0, 2000);
+  if (!["afternoon", "evening"].includes(slot)) {
+    return res.status(400).json({ error: "Work report slot must be afternoon or evening." });
+  }
+  if (!summary) {
+    return res.status(400).json({ error: "Please enter what work you completed." });
+  }
+  const links = sanitizeWorkLinks(req.body?.links);
+  const nowInfo = getLocalDateAndTimeIST();
+
+  const existing = await readList(FILES.workReports);
+  const idx = existing.findIndex(
+    (w) => w.date === nowInfo.date && w.memberId === req.member.id
+  );
+  const prev = idx >= 0 ? existing[idx] : null;
+  const slotPayload = {
+    summary,
+    links,
+    submittedAt: nowInfo.iso,
+    submittedAtDisplay: nowInfo.timeDisplay,
+  };
+
+  const nextReport = {
+    id: prev?.id || `wr-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    date: nowInfo.date,
+    month: nowInfo.month,
+    memberId: req.member.id,
+    afternoon: slot === "afternoon" ? slotPayload : prev?.afternoon || null,
+    evening: slot === "evening" ? slotPayload : prev?.evening || null,
+    createdAt: prev?.createdAt || nowInfo.iso,
+    updatedAt: nowInfo.iso,
+  };
+
+  if (idx >= 0) {
+    existing[idx] = nextReport;
+  } else {
+    existing.unshift(nextReport);
+  }
+  await writeList(FILES.workReports, existing);
+
+  res.json({
+    ok: true,
+    message: `${slot === "afternoon" ? "Afternoon" : "Evening"} Work Report submitted at ${nowInfo.timeDisplay}!`,
+    workReport: nextReport,
   });
 });
 

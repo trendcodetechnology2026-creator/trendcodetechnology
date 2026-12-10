@@ -47,7 +47,7 @@ export const PATH_DIVISIONS_BOTTOM = [
   },
   {
     key: "consign",
-    title: "TCT COUNSEL SOLUTION",
+    title: "TCT CONSEIL SOLUTION",
     company: "TREND CODE TECHNOLOGY",
     path: "/hr-services",
     icon: "bi-briefcase-fill",

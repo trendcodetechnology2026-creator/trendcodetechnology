@@ -41,47 +41,86 @@ export function getSavedUser() {
 // Never let a stalled API leave a page spinning forever.
 const REQUEST_TIMEOUT_MS = 15000;
 
+const FINANCE_TOKEN_KEY = "tct-finance-token";
+
+export function getFinanceToken() {
+  try {
+    return sessionStorage.getItem(FINANCE_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setFinanceToken(token) {
+  try {
+    if (token) sessionStorage.setItem(FINANCE_TOKEN_KEY, token);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearFinanceToken() {
+  try {
+    sessionStorage.removeItem(FINANCE_TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 async function request(path, options = {}) {
   const token = getToken();
+  const financeToken = getFinanceToken();
   const ctrl = new AbortController();
+  const abort = () => ctrl.abort();
+  if (options.signal?.aborted) ctrl.abort();
+  else options.signal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
   const headers = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(financeToken ? { "X-Finance-Token": financeToken } : {}),
     ...(options.headers || {}),
   };
-  let res;
   try {
-    res = await fetch(apiUrl(path), {
+    const res = await fetch(apiUrl(path), {
       ...options,
       headers,
-      signal: options.signal || ctrl.signal,
+      signal: ctrl.signal,
     });
+    // Keep timeout/cancellation active while the response body downloads too.
+    const body = await res.json().catch((err) => {
+      if (ctrl.signal.aborted) throw err;
+      return null;
+    });
+    if (res.status === 401 && token === getToken()) clearSession();
+    if (!res.ok) {
+      const err = new Error(body?.error || `Request failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return body;
   } catch (err) {
+    if (options.signal?.aborted) {
+      throw new DOMException("Request cancelled", "AbortError");
+    }
+    if (err.status) throw err;
     if (err && err.name === "AbortError") {
       throw new Error("The server took too long to respond. Please try again.");
     }
     throw new Error("Could not reach the server. Please check your connection.");
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", abort);
   }
-  let body = null;
-  try {
-    body = await res.json();
-  } catch {
-    body = null;
+}
+
+function adminList(path, params, options) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
   }
-  if (res.status === 401) {
-    // stale/expired session — clear it so guards kick in
-    clearSession();
-  }
-  if (!res.ok) {
-    const err = new Error((body && body.error) || `Request failed (${res.status})`);
-    err.status = res.status;
-    throw err;
-  }
-  return body;
+  return request(`${path}${query.size ? `?${query}` : ""}`, options);
 }
 
 export const postLead = (form) =>
@@ -102,11 +141,11 @@ export const postLogin = (creds) =>
     body: JSON.stringify(creds),
   });
 
-export const getApplications = () => request("/api/admin/applications");
+export const getApplications = (params, options) => adminList("/api/admin/applications", params, options);
 
-export const getLeads = () => request("/api/admin/leads");
+export const getLeads = (params, options) => adminList("/api/admin/leads", params, options);
 
-export const getTourEnquiries = () => request("/api/admin/tour-enquiries");
+export const getTourEnquiries = (params, options) => adminList("/api/admin/tour-enquiries", params, options);
 
 export const deleteTourEnquiry = (id) =>
   request("/api/admin/tour-enquiries", {
@@ -114,13 +153,13 @@ export const deleteTourEnquiry = (id) =>
     body: JSON.stringify({ id }),
   });
 
-export const getInternships = () => request("/api/admin/internships");
+export const getInternships = (params, options) => adminList("/api/admin/internships", params, options);
 
-export const getAuthLog = () => request("/api/admin/authlog");
+export const getAuthLog = (params, options) => adminList("/api/admin/authlog", params, options);
 
-export const getSessions = () => request("/api/admin/sessions");
+export const getSessions = (options) => request("/api/admin/sessions", options);
 
-export const getHealth = () => request("/api/health");
+export const getHealth = (options) => request("/api/health", options);
 
 export const postRevokeSession = (tokenPreview) =>
   request("/api/admin/sessions/revoke", {
@@ -132,6 +171,7 @@ export const postLogout = () =>
   request("/api/logout", { method: "POST", body: "{}" });
 
 export const getGallery = () => request("/api/gallery");
+export const getAdminGallery = (params, options) => adminList("/api/admin/gallery", params, options);
 
 export const postGalleryPhoto = (data) => {
   if (typeof FormData !== "undefined" && data instanceof FormData) {
@@ -161,7 +201,7 @@ export const deleteGalleryPhoto = (id) =>
     body: JSON.stringify({ id }),
   });
 
-export const getOffers = () => request("/api/admin/offers");
+export const getOffers = (params, options) => adminList("/api/admin/offers", params, options);
 
 export const postSendOffer = (data) =>
   request("/api/admin/offers/send", {
@@ -190,7 +230,7 @@ export const trackAd = (id, type = "view") =>
     body: JSON.stringify({ type }),
   }).catch(() => {});
 
-export const getAdminAds = () => request("/api/admin/ads");
+export const getAdminAds = (options) => request("/api/admin/ads", options);
 
 export const postAdminAd = (data) => {
   if (typeof FormData !== "undefined" && data instanceof FormData) {
@@ -230,7 +270,27 @@ export const deleteAdminAd = (id) =>
   });
 
 // ---------- Finance & Company Expense APIs ----------
-export const getExpenses = () => request("/api/admin/expenses");
+export const getFinanceLockStatus = (options) => request("/api/admin/finance/lock-status", options);
+
+export const postUnlockFinance = (passcode) =>
+  request("/api/admin/finance/unlock", {
+    method: "POST",
+    body: JSON.stringify({ passcode }),
+  });
+
+export const postLockFinance = () =>
+  request("/api/admin/finance/lock", {
+    method: "POST",
+    body: "{}",
+  });
+
+export const postChangeFinanceLock = (payload) =>
+  request("/api/admin/finance/change-lock", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const getExpenses = (options) => request("/api/admin/expenses", options);
 
 export const postExpense = (data) =>
   request("/api/admin/expenses", {
@@ -257,12 +317,18 @@ export const deleteExpense = (id) =>
   });
 
 // ---------- Staff & Intern Attendance APIs ----------
-export const getAttendanceData = () => request("/api/admin/attendance");
+export const getAttendanceData = (options) => request("/api/admin/attendance", options);
 
 export const postAttendanceMember = (data) =>
   request("/api/admin/attendance/members", {
     method: "POST",
     body: JSON.stringify(data),
+  });
+
+export const postAttendanceMembersBulk = (members) =>
+  request("/api/admin/attendance/members/bulk", {
+    method: "POST",
+    body: JSON.stringify({ members }),
   });
 
 export const putAttendanceMember = (id, data) =>
@@ -374,5 +440,17 @@ export const postMemberLogout = () =>
   memberRequest("/api/attendance/logout", {
     method: "POST",
     body: "{}",
+  });
+
+export const postMemberChangePassword = (payload) =>
+  memberRequest("/api/attendance/me/change-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const postMemberWorkReport = (payload) =>
+  memberRequest("/api/attendance/me/work-report", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 

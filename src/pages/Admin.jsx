@@ -1,9 +1,8 @@
-import { useEffect, useState, useRef } from "react";
+import { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { Link } from "react-router-dom";
 import { PageHero } from "../components/Reveal.jsx";
-import AdminAdsManager from "../components/AdminAdsManager.jsx";
-import AdminFinanceManager from "../components/AdminFinanceManager.jsx";
-import AdminAttendanceManager from "../components/AdminAttendanceManager.jsx";
+import useAdminData from "../hooks/useAdminData.js";
+import AdminListControls from "../components/AdminListControls.jsx";
 import { OfficialOfferLetterPaper } from "../components/OfficialOfferLetter.jsx";
 import {
   addMonthsToIsoDate,
@@ -16,39 +15,40 @@ import {
 import {
   clearSession,
   deleteTourEnquiry,
-  getApplications,
-  getAuthLog,
   getHealth,
-  getInternships,
-  getLeads,
   getSavedUser,
   getSessions,
-  getTourEnquiries,
   postLogout,
   postRevokeSession,
-  getGallery,
   postGalleryPhoto,
   deleteGalleryPhoto,
   convertHeicFile,
-  getOffers,
   postSendOffer,
   deleteOffer,
-  getAdminAds,
   postAdminAd,
   putAdminAd,
   toggleAdminAd,
   deleteAdminAd,
-  getExpenses,
   postExpense,
   putExpense,
   postImportExpenses,
   deleteExpense,
-  getAttendanceData,
+  getFinanceLockStatus,
+  postUnlockFinance,
+  postLockFinance,
+  postChangeFinanceLock,
+  setFinanceToken,
+  clearFinanceToken,
   postAttendanceMember,
+  postAttendanceMembersBulk,
   putAttendanceMember,
   deleteAttendanceMember,
   postMarkAttendance,
 } from "../api.js";
+
+const AdminAdsManager = lazy(() => import("../components/AdminAdsManager.jsx"));
+const AdminFinanceManager = lazy(() => import("../components/AdminFinanceManager.jsx"));
+const AdminAttendanceManager = lazy(() => import("../components/AdminAttendanceManager.jsx"));
 
 function fmtDate(iso) {
   try {
@@ -492,7 +492,7 @@ function compressImageFile(file, maxWidth = 1600, maxHeight = 1600, quality = 0.
   });
 }
 
-function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId }) {
+function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, historyData }) {
   const [mode, setMode] = useState("file"); // "file" | "url"
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState("Office");
@@ -508,8 +508,10 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId }) 
   const [err, setErr] = useState(null);
 
   // Search & Filter in Admin
-  const [search, setSearch] = useState("");
-  const [filterCat, setFilterCat] = useState("All");
+  const search = historyData.search;
+  const setSearch = historyData.setSearch;
+  const filterCat = historyData.query.category || "All";
+  const setFilterCat = (value) => historyData.setFilter("category", value === "All" ? "" : value);
 
   const fileInputRef = useRef(null);
 
@@ -694,12 +696,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId }) 
     }
   };
 
-  // Filtered photos in admin
-  const filteredPhotos = (photos || []).filter((p) => {
-    const matchesCat = filterCat === "All" || (p.category || "").toLowerCase() === filterCat.toLowerCase();
-    const matchesSearch = !search.trim() || (p.title || "").toLowerCase().includes(search.toLowerCase()) || (p.category || "").toLowerCase().includes(search.toLowerCase());
-    return matchesCat && matchesSearch;
-  });
+  const filteredPhotos = photos || [];
 
   return (
     <div className="admin-gallery-wrap">
@@ -969,7 +966,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId }) 
         <div className="admin-gallery-toolbar">
           <div>
             <h3 style={{ fontSize: "1.25rem", fontWeight: 700, margin: 0, color: "#0f172a" }}>
-              <i className="bi bi-images me-2 text-primary"></i> Current Gallery Photos ({photos ? photos.length : 0})
+              <i className="bi bi-images me-2 text-primary"></i> Current Gallery Photos ({historyData.entry.total ?? 0})
             </h3>
           </div>
 
@@ -1006,6 +1003,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId }) 
           </div>
         </div>
 
+        <AdminListControls data={historyData} search={false} />
         {!filteredPhotos || filteredPhotos.length === 0 ? (
           <div className="admin-empty">
             <i className="bi bi-images"></i> No photos found. Post a new photo using the form above!
@@ -1015,7 +1013,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId }) 
             {filteredPhotos.map((item) => (
               <div key={item.id} className="admin-photo-card">
                 <div className="admin-photo-img-wrap">
-                  <img src={item.imageUrl} alt={item.title} className="admin-photo-img" />
+                  <img src={item.imageUrl} alt={item.title} className="admin-photo-img" loading="lazy" decoding="async" />
                   <span className="gallery-badge">{item.category}</span>
                 </div>
                 <div className="admin-photo-body">
@@ -1106,6 +1104,7 @@ function formatOfferDisplayDate(dStr) {
 }
 
 function AdminOfferSender({
+  historyData,
   offers = [],
   onSendOffer,
   onDeleteOffer,
@@ -1144,8 +1143,10 @@ function AdminOfferSender({
   const [submitting, setSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
-  const [search, setSearch] = useState("");
-  const [historyFilter, setHistoryFilter] = useState("all");
+  const search = historyData.search;
+  const setSearch = historyData.setSearch;
+  const historyFilter = historyData.query.type || "all";
+  const setHistoryFilter = (value) => historyData.setFilter("type", value === "all" ? "" : value);
   const [viewModalOffer, setViewModalOffer] = useState(null);
 
   const syncProbationContent = (months, startIso, nextOfferType = offerType) => {
@@ -1311,18 +1312,7 @@ function AdminOfferSender({
     window.scrollTo({ top: 200, behavior: "smooth" });
   };
 
-  const filteredOffers = (offers || []).filter((o) => {
-    const oType = normalizeOfferType(o.offerType || "intern");
-    if (historyFilter !== "all" && oType !== historyFilter) return false;
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (
-      (o.candidateName && o.candidateName.toLowerCase().includes(q)) ||
-      (o.candidateEmail && o.candidateEmail.toLowerCase().includes(q)) ||
-      (o.role && o.role.toLowerCase().includes(q)) ||
-      (o.refId && o.refId.toLowerCase().includes(q))
-    );
-  });
+  const filteredOffers = offers || [];
 
   const displayStart = formatOfferDisplayDate(startDate) || "[Start Date]";
   const displayEnd = formatOfferDisplayDate(endDate) || "[End Date]";
@@ -1852,7 +1842,7 @@ function AdminOfferSender({
               <i className="bi bi-clock-history text-primary me-2"></i> Sent Offer Letters History
             </h3>
             <span style={{ fontSize: "13px", color: "#64748b" }}>
-              Archived records of all letters delivered to candidates ({offers.length} total)
+              Archived records of all letters delivered to candidates ({historyData.entry.total ?? 0} matching records)
             </span>
           </div>
 
@@ -1887,9 +1877,10 @@ function AdminOfferSender({
           </div>
         </div>
 
+        <AdminListControls data={historyData} search={false} />
         {!filteredOffers.length ? (
           <div className="admin-empty">
-            <i className="bi bi-envelope-paper"></i> No offer letters recorded yet. Send your first letter above!
+            <i className="bi bi-envelope-paper"></i> No offer letters match the current filters.
           </div>
         ) : (
           <div className="admin-table-wrap">
@@ -2085,101 +2076,112 @@ export default function Admin() {
   const [user, setUser] = useState(null);
   const [checking, setChecking] = useState(true);
   const [tab, setTab] = useState("applications");
-  const [apps, setApps] = useState(null);
-  const [leads, setLeads] = useState(null);
-  const [authlog, setAuthlog] = useState(null);
   const [sessions, setSessions] = useState(null);
   const [revoking, setRevoking] = useState("");
-  const [interns, setInterns] = useState(null);
-  const [tours, setTours] = useState(null);
   const [deletingTour, setDeletingTour] = useState("");
-  const [galleryPhotos, setGalleryPhotos] = useState(null);
   const [deletingPhotoId, setDeletingPhotoId] = useState("");
-  const [offers, setOffers] = useState(null);
   const [deletingOfferId, setDeletingOfferId] = useState("");
   const [offerPrefill, setOfferPrefill] = useState(null);
-  const [ads, setAds] = useState(null);
   const [deletingAdId, setDeletingAdId] = useState("");
-  const [expenses, setExpenses] = useState(null);
   const [deletingExpenseId, setDeletingExpenseId] = useState("");
-  const [attendanceData, setAttendanceData] = useState(null);
+  const [financeUnlocked, setFinanceUnlocked] = useState(false);
+  const [financePasscode, setFinancePasscode] = useState("");
+  const [showFinancePass, setShowFinancePass] = useState(false);
+  const [unlockingFinance, setUnlockingFinance] = useState(false);
+  const [financeLockErr, setFinanceLockErr] = useState("");
   const [busyMemberId, setBusyMemberId] = useState("");
   const [error, setError] = useState("");
   const [dbWarn, setDbWarn] = useState("");
   const [checkErr, setCheckErr] = useState("");
 
+  const data = useAdminData(tab, Boolean(user), () => setUser(null), tab === "finance" && !financeUnlocked);
+  const tabData = (name) => data.entries[name]?.data ?? null;
+  const apps = tabData("applications");
+  const leads = tabData("leads");
+  const authlog = tabData("authlog");
+  const interns = tabData("interns");
+  const tours = tabData("tours");
+  const galleryPhotos = tabData("gallery");
+  const offers = tabData("offers");
+  const ads = tabData("ads");
+  const expenses = tabData("finance");
+  const attendanceData = tabData("attendance");
+  const setAds = (updater) => data.updateData("ads", updater);
+  const setExpenses = (updater) => data.updateData("finance", updater);
+  const setAttendanceData = (updater) => data.updateData("attendance", updater);
+  const [sessionRevision, setSessionRevision] = useState(0);
+  const [checkRevision, setCheckRevision] = useState(0);
   const load = () => {
     setError("");
-    // Every request must settle: a failed fetch shows the error banner and
-    // empties the table instead of leaving "Loading…" on screen forever.
-    const fail = (setter) => (e) => {
-      setter([]);
-      setError((prev) => prev || e.message || "Could not load data from the server.");
-    };
-    getApplications().then(setApps).catch(fail(setApps));
-    getLeads().then(setLeads).catch(fail(setLeads));
-    getAuthLog().then(setAuthlog).catch(fail(setAuthlog));
-    getSessions().then(setSessions).catch(fail(setSessions));
-    getInternships().then(setInterns).catch(fail(setInterns));
-    getTourEnquiries().then(setTours).catch(fail(setTours));
-    getGallery().then(setGalleryPhotos).catch(fail(setGalleryPhotos));
-    getOffers().then(setOffers).catch(fail(setOffers));
-    getAdminAds().then(setAds).catch(fail(setAds));
-    getExpenses().then(setExpenses).catch(fail(setExpenses));
-    getAttendanceData()
-      .then((d) => setAttendanceData({ members: d?.members || [], records: d?.records || [] }))
-      .catch(() => {
-        setAttendanceData({ members: [], records: [] });
-      });
-    // Warn (don't block) when the database is not actually connected — that is
-    // why freshly submitted records can vanish from this page.
-    getHealth()
-      .then((h) =>
-        setDbWarn(
-          h && h.db === "connected"
-            ? ""
-            : `Database is not connected (${(h && h.db) || "unknown"}). New submissions are stored temporarily and may disappear.`
-        )
-      )
-      .catch(() => setDbWarn(""));
+    data.reload(tab, true);
+    if (tab === "authlog") setSessionRevision((value) => value + 1);
   };
 
-  // Verify the saved token against the server before showing anything.
+  // Verify access with a small authenticated response, never an entire table.
   useEffect(() => {
-    let alive = true;
+    const controller = new AbortController();
     const saved = getSavedUser();
+    setCheckErr("");
     if (!saved) {
       setChecking(false);
       return;
     }
-    getApplications()
-      .then(() => {
-        if (alive) {
-          setUser(saved);
-          setChecking(false);
-          load();
-        }
+    setChecking(true);
+    getHealth({ signal: controller.signal })
+      .then((health) => {
+        if (controller.signal.aborted) return;
+        setUser(saved);
+        setDbWarn(health?.storage === "memory" || health?.db === "unavailable"
+          ? "Database is not connected. New submissions are stored temporarily and may disappear."
+          : "");
+        setChecking(false);
       })
-      .catch((e) => {
-        if (alive) {
-          // 401 = expired token (already cleared). Anything else means the
-          // server itself is unreachable — say so instead of silently
-          // bouncing the user to the sign-in screen.
-          if (!e.status || e.status >= 500) setCheckErr(e.message || "");
-          clearSession();
-          setChecking(false);
-        }
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (error.status === 401) clearSession();
+        else setCheckErr(error.message || "Could not check your session. Please retry.");
+        setChecking(false);
       });
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => controller.abort();
+  }, [checkRevision]);
+
+  useEffect(() => {
+    if (!user || tab !== "authlog") return;
+    const controller = new AbortController();
+    getSessions({ signal: controller.signal }).then((rows) => {
+      if (!controller.signal.aborted) setSessions(rows);
+    }).catch((error) => {
+      if (controller.signal.aborted) return;
+      if (error.status === 401) setUser(null);
+      setError(error.message || "Could not load active sessions.");
+    });
+    return () => controller.abort();
+  }, [user, tab, sessionRevision]);
+
+  useEffect(() => {
+    setError("");
+    if (!user || tab !== "finance") return;
+    const controller = new AbortController();
+    getFinanceLockStatus({ signal: controller.signal }).then((status) => {
+      if (!controller.signal.aborted) setFinanceUnlocked(Boolean(status?.unlocked));
+    }).catch((error) => {
+      if (!controller.signal.aborted) setFinanceLockErr(error.message);
+    });
+    return () => controller.abort();
+  }, [user, tab]);
+
+  useEffect(() => {
+    if (tab === "finance" && data.entry.status === 403) {
+      clearFinanceToken();
+      setFinanceUnlocked(false);
+      setFinanceLockErr("Finance access expired. Please unlock again.");
+    }
+  }, [tab, data.entry.status]);
 
   const removeTour = (id) => {
     setDeletingTour(id);
     deleteTourEnquiry(id)
-      .then(() => setTours((prev) => (prev || []).filter((t) => t.id !== id)))
+      .then(() => data.reload("tours", true))
       .catch((e) => setError(e.message))
       .finally(() => setDeletingTour(""));
   };
@@ -2187,7 +2189,7 @@ export default function Admin() {
   const handleAddPhoto = async (payload) => {
     const res = await postGalleryPhoto(payload);
     if (res && res.item) {
-      setGalleryPhotos((prev) => [res.item, ...(prev || [])]);
+      data.reload("gallery", true);
     }
     return res;
   };
@@ -2197,7 +2199,7 @@ export default function Admin() {
     setError("");
     try {
       await deleteGalleryPhoto(id);
-      setGalleryPhotos((prev) => (prev || []).filter((p) => String(p.id || p._id || "").trim() !== String(id).trim()));
+      data.reload("gallery", true);
       return true;
     } catch (e) {
       setError(e.message || "Failed to delete photo.");
@@ -2210,7 +2212,7 @@ export default function Admin() {
   const handleSendOffer = async (payload) => {
     const res = await postSendOffer(payload);
     if (res && res.offer) {
-      setOffers((prev) => [res.offer, ...(prev || []).filter((o) => o.id !== res.offer.id)]);
+      data.reload("offers", true);
     }
     return res;
   };
@@ -2219,7 +2221,7 @@ export default function Admin() {
     if (window.confirm("Are you sure you want to remove this offer letter from history?")) {
       setDeletingOfferId(id);
       deleteOffer(id)
-        .then(() => setOffers((prev) => (prev || []).filter((o) => String(o.id || o._id || "").trim() !== String(id).trim())))
+        .then(() => data.reload("offers", true))
         .catch((e) => setError(e.message))
         .finally(() => setDeletingOfferId(""));
     }
@@ -2320,12 +2322,60 @@ export default function Admin() {
     }
   };
 
+  const handleUnlockFinance = async (e) => {
+    e.preventDefault();
+    setFinanceLockErr("");
+    if (!financePasscode) {
+      setFinanceLockErr("Please enter the Finance passcode.");
+      return;
+    }
+    setUnlockingFinance(true);
+    try {
+      const res = await postUnlockFinance(financePasscode);
+      if (res?.financeToken) {
+        setFinanceToken(res.financeToken);
+      }
+      setFinancePasscode("");
+      setFinanceUnlocked(true);
+      setExpenses(null);
+      data.reload("finance", true);
+    } catch (err) {
+      setFinanceLockErr(err.message || "Incorrect Finance passcode.");
+    } finally {
+      setUnlockingFinance(false);
+    }
+  };
+
+  const handleLockFinance = () => {
+    postLockFinance().catch(() => {});
+    clearFinanceToken();
+    setFinanceUnlocked(false);
+    setExpenses([]);
+  };
+
+  const handleChangeFinanceLock = async (payload) => {
+    return postChangeFinanceLock(payload);
+  };
+
   const handleAddMember = async (payload) => {
     const res = await postAttendanceMember(payload);
     if (res?.item) {
       setAttendanceData((prev) => ({
         members: [res.item, ...(prev?.members || [])],
         records: prev?.records || [],
+        workReports: prev?.workReports || [],
+      }));
+    }
+    return res;
+  };
+
+  const handleBulkAddMembers = async (membersList) => {
+    const res = await postAttendanceMembersBulk(membersList);
+    if (res?.added?.length) {
+      setAttendanceData((prev) => ({
+        members: [...res.added, ...(prev?.members || [])],
+        records: prev?.records || [],
+        workReports: prev?.workReports || [],
       }));
     }
     return res;
@@ -2371,6 +2421,9 @@ export default function Admin() {
   const signOut = () => {
     postLogout().catch(() => {}); // record logout event server-side
     clearSession();
+    clearFinanceToken();
+    setFinanceUnlocked(false);
+    setSessions(null);
     setUser(null);
   };
 
@@ -2379,7 +2432,7 @@ export default function Admin() {
     postRevokeSession(tokenPreview)
       .then(() => {
         setSessions((prev) => (prev || []).filter((s) => s.tokenPreview !== tokenPreview));
-        getAuthLog().then(setAuthlog).catch(() => {}); // refresh activity log
+        data.reload("authlog", true);
       })
       .catch((e) => setError(e.message))
       .finally(() => setRevoking(""));
@@ -2417,6 +2470,7 @@ export default function Admin() {
                 <i className="bi bi-exclamation-triangle me-1"></i> {checkErr}
               </div>
             )}
+            {checkErr && <button type="button" className="btn btn-outline" style={{ marginRight: 12 }} onClick={() => setCheckRevision((value) => value + 1)}>Retry connection</button>}
             <Link to="/login" className="btn btn-primary btn-lg">
               Go to Sign In <i className="bi bi-box-arrow-in-right"></i>
             </Link>
@@ -2446,7 +2500,7 @@ export default function Admin() {
                 onClick={() => setTab("applications")}
               >
                 <i className="bi bi-briefcase me-1"></i> Job Applications
-                {apps && <span className="admin-count">{apps.length}</span>}
+                {apps && <span className="admin-count">{data.entries.applications?.total ?? apps.length}</span>}
               </button>
               <button
                 role="tab"
@@ -2455,7 +2509,7 @@ export default function Admin() {
                 onClick={() => setTab("leads")}
               >
                 <i className="bi bi-envelope me-1"></i> Quote Enquiries
-                {leads && <span className="admin-count">{leads.length}</span>}
+                {leads && <span className="admin-count">{data.entries.leads?.total ?? leads.length}</span>}
               </button>
               <button
                 role="tab"
@@ -2464,7 +2518,7 @@ export default function Admin() {
                 onClick={() => setTab("interns")}
               >
                 <i className="bi bi-mortarboard me-1"></i> Internships
-                {interns && <span className="admin-count">{interns.length}</span>}
+                {interns && <span className="admin-count">{data.entries.interns?.total ?? interns.length}</span>}
               </button>
               <button
                 role="tab"
@@ -2473,7 +2527,7 @@ export default function Admin() {
                 onClick={() => setTab("tours")}
               >
                 <i className="bi bi-airplane-engines me-1"></i> Tour Enquiries
-                {tours && <span className="admin-count">{tours.length}</span>}
+                {tours && <span className="admin-count">{data.entries.tours?.total ?? tours.length}</span>}
               </button>
               <button
                 role="tab"
@@ -2482,7 +2536,7 @@ export default function Admin() {
                 onClick={() => setTab("gallery")}
               >
                 <i className="bi bi-images me-1"></i> Photo Gallery
-                {galleryPhotos && <span className="admin-count">{galleryPhotos.length}</span>}
+                {galleryPhotos && <span className="admin-count">{data.entries.gallery?.total ?? galleryPhotos.length}</span>}
               </button>
               <button
                 role="tab"
@@ -2491,7 +2545,7 @@ export default function Admin() {
                 onClick={() => setTab("offers")}
               >
                 <i className="bi bi-file-earmark-check me-1"></i> Offer Letter
-                {offers && <span className="admin-count">{offers.length}</span>}
+                {offers && <span className="admin-count">{data.entries.offers?.total ?? offers.length}</span>}
               </button>
               <button
                 role="tab"
@@ -2499,8 +2553,8 @@ export default function Admin() {
                 className={`tech-tab ${tab === "finance" ? "active" : ""}`}
                 onClick={() => setTab("finance")}
               >
-                <i className="bi bi-wallet2 me-1"></i> Finance &amp; Expenses
-                {expenses && <span className="admin-count">{expenses.length}</span>}
+                <i className={`bi ${financeUnlocked ? "bi-wallet2" : "bi-shield-lock-fill"} me-1`}></i> Finance &amp; Expenses
+                {financeUnlocked && expenses && <span className="admin-count">{expenses.length}</span>}
               </button>
               <button
                 role="tab"
@@ -2530,7 +2584,7 @@ export default function Admin() {
               </button>
             </div>
             <div className="admin-bar-actions">
-              <button className="btn btn-outline btn-sm" onClick={load}>
+              <button className="btn btn-outline btn-sm" onClick={load} disabled={data.busy}>
                 <i className="bi bi-arrow-clockwise"></i> Refresh
               </button>
               <button className="btn btn-outline btn-sm" onClick={signOut}>
@@ -2539,9 +2593,10 @@ export default function Admin() {
             </div>
           </div>
 
-          {error && (
+          {(error || data.entry.error) && (
             <div className="banner err" style={{ marginBottom: 16 }}>
-              <i className="bi bi-exclamation-triangle me-1"></i> {error}
+              <i className="bi bi-exclamation-triangle me-1"></i> {error || data.entry.error}
+              <button type="button" className="btn btn-outline btn-sm" onClick={load}>Retry</button>
             </div>
           )}
 
@@ -2551,7 +2606,12 @@ export default function Admin() {
             </div>
           )}
 
-          {tab === "applications" ? (
+          {data.paged && !["offers", "gallery"].includes(tab) && <AdminListControls data={data} />}
+          <Suspense fallback={<div className="admin-empty" role="status">Loading tools…</div>}>
+          <div aria-busy={Boolean(data.busy)}>
+          {data.entry.error && !data.entry.data ? (
+            <div className="admin-empty">This section could not be loaded. Use Retry above.</div>
+          ) : tab === "applications" ? (
             apps === null ? (
               <div className="admin-empty">
                 <i className="bi bi-hourglass-split"></i> Loading…
@@ -2594,6 +2654,7 @@ export default function Admin() {
               </div>
             ) : (
               <AdminGalleryManager
+                historyData={data}
                 photos={galleryPhotos}
                 onAddPhoto={handleAddPhoto}
                 onDeletePhoto={handleDeletePhoto}
@@ -2607,6 +2668,7 @@ export default function Admin() {
               </div>
             ) : (
               <AdminOfferSender
+                historyData={data}
                 offers={offers}
                 onSendOffer={handleSendOffer}
                 onDeleteOffer={handleDeleteOffer}
@@ -2616,7 +2678,72 @@ export default function Admin() {
               />
             )
           ) : tab === "finance" ? (
-            expenses === null ? (
+            !financeUnlocked ? (
+              <div className="admin-offer-card" style={{ maxWidth: 480, margin: "20px auto", textAlign: "center", padding: "34px 28px" }}>
+                <div
+                  style={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: 18,
+                    background: "linear-gradient(135deg, #0f172a, #1e3a8a)",
+                    color: "#ffffff",
+                    display: "grid",
+                    placeItems: "center",
+                    fontSize: 28,
+                    margin: "0 auto 16px",
+                    boxShadow: "0 10px 24px rgba(15, 23, 42, 0.18)",
+                  }}
+                >
+                  <i className="bi bi-shield-lock-fill"></i>
+                </div>
+                <h3 style={{ margin: "0 0 8px", fontSize: "1.35rem", fontWeight: 800, color: "#0f172a" }}>
+                  Finance Vault Locked
+                </h3>
+                <p style={{ color: "#64748b", fontSize: "13.5px", marginBottom: 20 }}>
+                  Enter your dedicated Finance Lock passcode to view company expenses, monthly totals, and Excel imports.
+                </p>
+
+                {financeLockErr && (
+                  <div className="banner err" style={{ marginBottom: 16, textAlign: "left" }}>
+                    <i className="bi bi-exclamation-triangle-fill me-1"></i> {financeLockErr}
+                  </div>
+                )}
+
+                <form onSubmit={handleUnlockFinance} style={{ display: "flex", flexDirection: "column", gap: 12, textAlign: "left" }}>
+                  <div style={{ position: "relative" }}>
+                    <input
+                      type={showFinancePass ? "text" : "password"}
+                      className="form-control"
+                      style={{ paddingRight: 40, padding: "11px 40px 11px 14px" }}
+                      placeholder="Enter Finance Passcode..."
+                      value={financePasscode}
+                      onChange={(e) => setFinancePasscode(e.target.value)}
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowFinancePass((v) => !v)}
+                      style={{
+                        position: "absolute",
+                        right: 12,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                        border: "none",
+                        background: "transparent",
+                        color: "#64748b",
+                        cursor: "pointer",
+                      }}
+                      aria-label={showFinancePass ? "Hide passcode" : "Show passcode"}
+                    >
+                      <i className={`bi ${showFinancePass ? "bi-eye-slash" : "bi-eye"}`}></i>
+                    </button>
+                  </div>
+                  <button type="submit" className="btn btn-primary" disabled={unlockingFinance} style={{ padding: "11px 18px" }}>
+                    {unlockingFinance ? "Verifying…" : <><i className="bi bi-unlock-fill me-1"></i> Unlock Finance Dashboard</>}
+                  </button>
+                </form>
+              </div>
+            ) : expenses === null ? (
               <div className="admin-empty">
                 <i className="bi bi-hourglass-split"></i> Loading…
               </div>
@@ -2627,6 +2754,8 @@ export default function Admin() {
                 onUpdateExpense={handleUpdateExpense}
                 onImportExpenses={handleImportExpenses}
                 onDeleteExpense={handleDeleteExpense}
+                onLockFinance={handleLockFinance}
+                onChangeFinanceLock={handleChangeFinanceLock}
                 deletingId={deletingExpenseId}
               />
             )
@@ -2639,7 +2768,9 @@ export default function Admin() {
               <AdminAttendanceManager
                 members={attendanceData.members}
                 records={attendanceData.records}
+                workReports={attendanceData.workReports || []}
                 onAddMember={handleAddMember}
+                onBulkAddMembers={handleBulkAddMembers}
                 onUpdateMember={handleUpdateMember}
                 onDeleteMember={handleDeleteMember}
                 onMarkAttendance={handleMarkAttendance}
@@ -2688,6 +2819,8 @@ export default function Admin() {
               <AuthLogTable rows={authlog} />
             </>
           )}
+          </div>
+          </Suspense>
         </div>
       </section>
     </>

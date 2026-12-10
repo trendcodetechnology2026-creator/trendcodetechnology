@@ -66,6 +66,8 @@ export const SEO_ROUTES = {
     "Contact Trend Code Technology in Coimbatore to discuss software, web, mobile app, digital marketing, HR or BPO requirements."
   ),
   "/login": page("Admin Login | Trend Code Technology", "Sign in to the Trend Code Technology administration area.", { indexable: false }),
+  "/attendance-login": page("Staff Attendance Login | Trend Code Technology", "Staff and intern attendance check-in and daily work report portal.", { indexable: false }),
+  "/attendance": page("Staff Attendance Portal | Trend Code Technology", "Staff and intern attendance check-in and daily work report portal.", { indexable: false }),
   "/admin": page("Admin | Trend Code Technology", "Trend Code Technology administration area.", { indexable: false }),
 };
 

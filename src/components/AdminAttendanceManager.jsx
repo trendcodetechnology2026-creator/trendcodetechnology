@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import * as XLSX from "xlsx";
+import AdminTablePagination, { useTablePage } from "./AdminTablePagination.jsx";
+import { buildAttendanceIndex } from "./adminAttendanceData.js";
+import useSpreadsheetAction from "./useSpreadsheetAction.js";
 
 const STATUS_OPTIONS = [
   { id: "present", label: "Present", short: "P", color: "#16a34a", bg: "#dcfce7" },
@@ -11,6 +13,19 @@ const STATUS_OPTIONS = [
 ];
 
 const STATUS_MAP = Object.fromEntries(STATUS_OPTIONS.map((s) => [s.id, s]));
+const EMPTY_RECORDS = [];
+const istTimeFormatter = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
+});
+
+function AttendanceClock() {
+  const [time, setTime] = useState(() => istTimeFormatter.format(new Date()).toUpperCase());
+  useEffect(() => {
+    const id = setInterval(() => setTime(istTimeFormatter.format(new Date()).toUpperCase()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return <strong style={{ fontVariantNumeric: "tabular-nums" }}><i className="bi bi-clock me-1"></i> IST: {time}</strong>;
+}
 
 function getInitials(name) {
   const parts = String(name || "?")
@@ -18,6 +33,149 @@ function getInitials(name) {
     .split(/\s+/)
     .slice(0, 2);
   return parts.map((p) => p[0]?.toUpperCase() || "").join("") || "?";
+}
+
+function compressImageBlobToDataUrl(blob, maxSize = 220) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round((img.width || maxSize) * scale));
+        const h = Math.max(1, Math.round((img.height || maxSize) * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.84);
+        resolve(dataUrl);
+      } catch {
+        resolve("");
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve("");
+    };
+    img.src = url;
+  });
+}
+
+async function extractExcelEmbeddedImagesBySheet(XLSX, arrayBuffer) {
+  const bySheet = new Map();
+  try {
+    const CFB = XLSX?.CFB || XLSX?.default?.CFB;
+    if (!CFB?.read || !CFB?.find) return bySheet;
+    const cfb = CFB.read(new Uint8Array(arrayBuffer), { type: "array" });
+    const paths = cfb.FullPaths || [];
+    const decoder = new TextDecoder("utf-8");
+    const parser = new DOMParser();
+
+    const findEntryBySuffix = (suffix) => {
+      const clean = suffix.replace(/^\/+/, "").toLowerCase();
+      const match = paths.find((p) => p.toLowerCase().endsWith(clean));
+      return match ? { path: match, entry: CFB.find(cfb, match) } : null;
+    };
+
+    const parseDrawing = async (dPath) => {
+      const rowMap = new Map();
+      const drawingEntry = CFB.find(cfb, dPath);
+      if (!drawingEntry?.content) return rowMap;
+      const dFileName = dPath.split("/").pop();
+      const relPath = dPath.replace(dFileName, `_rels/${dFileName}.rels`);
+      const relEntry = CFB.find(cfb, relPath);
+      if (!relEntry?.content) return rowMap;
+
+      const relDoc = parser.parseFromString(decoder.decode(relEntry.content), "text/xml");
+      const rIdToMedia = new Map();
+      Array.from(relDoc.getElementsByTagName("Relationship")).forEach((rel) => {
+        const id = rel.getAttribute("Id");
+        const target = rel.getAttribute("Target") || "";
+        if (!id || !target) return;
+        const cleanTarget = target.replace(/^\.\.\//, "xl/").replace(/^\/+/, "");
+        const found = findEntryBySuffix(cleanTarget);
+        if (found) rIdToMedia.set(id, found.path);
+      });
+
+      const drawDoc = parser.parseFromString(decoder.decode(drawingEntry.content), "text/xml");
+      const anchors = [
+        ...Array.from(drawDoc.getElementsByTagNameNS("*", "twoCellAnchor")),
+        ...Array.from(drawDoc.getElementsByTagNameNS("*", "oneCellAnchor")),
+      ];
+
+      for (const anchor of anchors) {
+        const fromEl = anchor.getElementsByTagNameNS("*", "from")[0];
+        const rowEl = fromEl?.getElementsByTagNameNS("*", "row")[0];
+        const blipEl = anchor.getElementsByTagNameNS("*", "blip")[0];
+        if (!rowEl || !blipEl) continue;
+
+        const excelRow = Number(rowEl.textContent?.trim());
+        if (!Number.isFinite(excelRow) || excelRow < 0) continue;
+
+        const rId =
+          blipEl.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "embed") ||
+          blipEl.getAttribute("r:embed");
+        const mediaPath = rIdToMedia.get(rId);
+        if (!mediaPath) continue;
+
+        const mediaEntry = CFB.find(cfb, mediaPath);
+        if (!mediaEntry?.content) continue;
+        const ext = mediaPath.split(".").pop()?.toLowerCase() || "png";
+        const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : "image/png";
+        const dataUrl = await compressImageBlobToDataUrl(new Blob([mediaEntry.content], { type: mime }));
+        if (dataUrl && !rowMap.has(excelRow)) {
+          rowMap.set(excelRow, dataUrl);
+        }
+      }
+      return rowMap;
+    };
+
+    // Map workbook sheets -> worksheet XML -> drawing XML
+    const wbXml = findEntryBySuffix("xl/workbook.xml")?.entry;
+    const wbRelsXml = findEntryBySuffix("xl/_rels/workbook.xml.rels")?.entry;
+    if (wbXml?.content && wbRelsXml?.content) {
+      const wbDoc = parser.parseFromString(decoder.decode(wbXml.content), "text/xml");
+      const wbRelsDoc = parser.parseFromString(decoder.decode(wbRelsXml.content), "text/xml");
+      const wbRelMap = new Map();
+      Array.from(wbRelsDoc.getElementsByTagName("Relationship")).forEach((rel) => {
+        wbRelMap.set(rel.getAttribute("Id"), rel.getAttribute("Target") || "");
+      });
+
+      const sheetEls = Array.from(wbDoc.getElementsByTagNameNS("*", "sheet"));
+      for (let sIdx = 0; sIdx < sheetEls.length; sIdx += 1) {
+        const sEl = sheetEls[sIdx];
+        const sheetName = sEl.getAttribute("name") || `Sheet${sIdx + 1}`;
+        const rId =
+          sEl.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id") ||
+          sEl.getAttribute("r:id");
+        const wsTarget = (wbRelMap.get(rId) || `worksheets/sheet${sIdx + 1}.xml`).replace(/^\/+/, "");
+        const wsFile = wsTarget.split("/").pop();
+        const wsRelFound = findEntryBySuffix(`xl/worksheets/_rels/${wsFile}.rels`);
+        if (wsRelFound?.entry?.content) {
+          const wsRelDoc = parser.parseFromString(decoder.decode(wsRelFound.entry.content), "text/xml");
+          const drawingRel = Array.from(wsRelDoc.getElementsByTagName("Relationship")).find((rel) =>
+            (rel.getAttribute("Type") || "").includes("/drawing")
+          );
+          if (drawingRel) {
+            const dTarget = (drawingRel.getAttribute("Target") || "").replace(/^\.\.\//, "xl/").replace(/^\/+/, "");
+            const dFound = findEntryBySuffix(dTarget);
+            if (dFound?.path) {
+              bySheet.set(sheetName, await parseDrawing(dFound.path));
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Gracefully fall back if drawing XML is absent
+  }
+  return bySheet;
 }
 
 function formatMonthLabel(ym) {
@@ -66,7 +224,9 @@ function formatTime12h(hhmm, fallbackDisplay = "") {
 export default function AdminAttendanceManager({
   members = [],
   records = [],
+  workReports = [],
   onAddMember,
+  onBulkAddMembers,
   onUpdateMember,
   onDeleteMember,
   onMarkAttendance,
@@ -83,34 +243,8 @@ export default function AdminAttendanceManager({
   const [search, setSearch] = useState("");
   const [detailMember, setDetailMember] = useState(null);
   const [detailMonth, setDetailMonth] = useState(currentMonthIso);
-  const [liveIstTime, setLiveIstTime] = useState(() =>
-    new Date()
-      .toLocaleTimeString("en-IN", {
-        timeZone: "Asia/Kolkata",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: true,
-      })
-      .toUpperCase()
-  );
-
-  useEffect(() => {
-    const id = setInterval(() => {
-      setLiveIstTime(
-        new Date()
-          .toLocaleTimeString("en-IN", {
-            timeZone: "Asia/Kolkata",
-            hour: "2-digit",
-            minute: "2-digit",
-            second: "2-digit",
-            hour12: true,
-          })
-          .toUpperCase()
-      );
-    }, 1000);
-    return () => clearInterval(id);
-  }, []);
+  const attendanceIndex = useMemo(() => buildAttendanceIndex(records), [records]);
+  const dayRecords = attendanceIndex.byDate.get(selectedDate) || EMPTY_RECORDS;
 
   // Draft map for daily edits: { [memberId]: { status, checkIn, checkOut, note } }
   const [drafts, setDrafts] = useState({});
@@ -120,6 +254,7 @@ export default function AdminAttendanceManager({
   // Add / Edit Member form
   const [showMemberForm, setShowMemberForm] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState("");
+  const [mEmployeeId, setMEmployeeId] = useState("");
   const [mName, setMName] = useState("");
   const [mType, setMType] = useState("staff");
   const [mRole, setMRole] = useState("");
@@ -129,14 +264,25 @@ export default function AdminAttendanceManager({
   const [mPassword, setMPassword] = useState("");
   const [showMPassword, setShowMPassword] = useState(false);
   const [mShift, setMShift] = useState("10:00 AM – 06:00 PM");
+  const [mPhoto, setMPhoto] = useState("");
+  const [mDob, setMDob] = useState("");
+  const [mBloodGroup, setMBloodGroup] = useState("");
+  const [mAddress, setMAddress] = useState("");
   const [savingMember, setSavingMember] = useState(false);
+
+  // Bulk Excel Import state
+  const [showBulkImport, setShowBulkImport] = useState(false);
+  const [bulkRows, setBulkRows] = useState([]);
+  const [bulkFileName, setBulkFileName] = useState("");
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState(null);
 
   const [successMsg, setSuccessMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const { spreadsheetBusy, runSpreadsheet } = useSpreadsheetAction(setErrorMsg);
 
   // Sync drafts whenever selectedDate or records change
   useEffect(() => {
-    const dayRecords = (records || []).filter((r) => r.date === selectedDate);
     const byMember = {};
     dayRecords.forEach((r) => {
       byMember[r.memberId] = {
@@ -156,10 +302,11 @@ export default function AdminAttendanceManager({
       };
     });
     setDrafts(byMember);
-  }, [records, selectedDate]);
+  }, [dayRecords, selectedDate]);
 
   const resetMemberForm = () => {
     setEditingMemberId("");
+    setMEmployeeId("");
     setMName("");
     setMType(groupFilter === "intern" ? "intern" : "staff");
     setMRole("");
@@ -169,11 +316,16 @@ export default function AdminAttendanceManager({
     setMPassword("");
     setShowMPassword(false);
     setMShift("10:00 AM – 06:00 PM");
+    setMPhoto("");
+    setMDob("");
+    setMBloodGroup("");
+    setMAddress("");
     setShowMemberForm(false);
   };
 
   const startEditMember = (m) => {
     setEditingMemberId(m.id);
+    setMEmployeeId(m.employeeId || "");
     setMName(m.name || "");
     setMType(m.type === "intern" ? "intern" : "staff");
     setMRole(m.role || "");
@@ -183,6 +335,10 @@ export default function AdminAttendanceManager({
     setMPassword("");
     setShowMPassword(false);
     setMShift(m.shift || "10:00 AM – 06:00 PM");
+    setMPhoto(m.photo || "");
+    setMDob(m.dob || "");
+    setMBloodGroup(m.bloodGroup || "");
+    setMAddress(m.address || "");
     setShowMemberForm(true);
     setErrorMsg("");
     setSuccessMsg("");
@@ -199,6 +355,7 @@ export default function AdminAttendanceManager({
     setSavingMember(true);
     try {
       const payload = {
+        ...(mEmployeeId.trim() ? { employeeId: mEmployeeId.trim().toUpperCase() } : {}),
         name: mName.trim(),
         type: mType,
         role: mRole.trim(),
@@ -207,13 +364,20 @@ export default function AdminAttendanceManager({
         email: mEmail.trim(),
         ...(mPassword ? { password: mPassword } : {}),
         shift: mShift.trim(),
+        photo: mPhoto.trim(),
+        dob: mDob.trim(),
+        bloodGroup: mBloodGroup.trim(),
+        address: mAddress.trim(),
       };
       if (editingMemberId) {
         await onUpdateMember(editingMemberId, payload);
         setSuccessMsg(`Updated ${mType === "intern" ? "Intern" : "Staff"} "${payload.name}".`);
       } else {
-        await onAddMember(payload);
-        setSuccessMsg(`Added ${mType === "intern" ? "Intern" : "Staff"} "${payload.name}" to attendance roster.`);
+        const res = await onAddMember(payload);
+        const createdId = res?.item?.employeeId || "";
+        setSuccessMsg(
+          `Added ${mType === "intern" ? "Intern" : "Staff"} "${payload.name}" · Login ID: ${createdId} · Password: ${mPassword ? "(custom)" : createdId}`
+        );
       }
       resetMemberForm();
     } catch (err) {
@@ -245,9 +409,7 @@ export default function AdminAttendanceManager({
   // Daily KPIs for selectedDate
   const dailyStats = useMemo(() => {
     const dayMap = new Map();
-    (records || [])
-      .filter((r) => r.date === selectedDate)
-      .forEach((r) => dayMap.set(r.memberId, r));
+    dayRecords.forEach((r) => dayMap.set(r.memberId, r));
 
     let totalPresent = 0;
     let staffPresent = 0;
@@ -280,13 +442,11 @@ export default function AdminAttendanceManager({
       earlyLogoutCount,
       markedCount: dayMap.size,
     };
-  }, [members, records, selectedDate]);
+  }, [members, dayRecords]);
 
   // Monthly individual stats for selectedMonth
   const monthlyReport = useMemo(() => {
-    const monthRecs = (records || []).filter(
-      (r) => (r.month || String(r.date || "").slice(0, 7)) === selectedMonth
-    );
+    const monthRecs = attendanceIndex.byMonth.get(selectedMonth) || EMPTY_RECORDS;
     const byMember = new Map();
     monthRecs.forEach((r) => {
       if (!byMember.has(r.memberId)) byMember.set(r.memberId, []);
@@ -296,6 +456,7 @@ export default function AdminAttendanceManager({
     const rows = filteredMembers.map((m) => {
       const list = byMember.get(m.id) || [];
       const counts = {
+        logins: 0,
         present: 0,
         late: 0,
         wfh: 0,
@@ -308,6 +469,9 @@ export default function AdminAttendanceManager({
       let totalWorkedMinutes = 0;
       list.forEach((r) => {
         if (r.status in counts) counts[r.status] += 1;
+        if (r.checkIn || r.status === "present" || r.status === "late" || r.status === "wfh" || r.status === "half-day") {
+          counts.logins += 1;
+        }
         if (r.isEarlyLogout) counts.earlyLogout += 1;
         credit += attendanceCredit(r.status);
         totalWorkedMinutes += calcWorkedMinutes(r.checkIn, r.checkOut, r.workedMinutes);
@@ -324,18 +488,52 @@ export default function AdminAttendanceManager({
       };
     });
 
-    const avgPct =
-      rows.filter((r) => r.totalMarked > 0).length > 0
-        ? Math.round(
-            rows
-              .filter((r) => r.totalMarked > 0)
-              .reduce((s, r) => s + r.pct, 0) /
-              rows.filter((r) => r.totalMarked > 0).length
-          )
-        : 0;
+    const markedRows = rows.filter((r) => r.totalMarked > 0);
+    const avgPct = markedRows.length
+      ? Math.round(markedRows.reduce((sum, row) => sum + row.pct, 0) / markedRows.length)
+      : 0;
 
     return { rows, avgPct, totalMonthEntries: monthRecs.length };
-  }, [filteredMembers, records, selectedMonth]);
+  }, [filteredMembers, attendanceIndex, selectedMonth]);
+
+  // Last 10 days attendance trend graph data (for Admin Analytics Graph)
+  const adminTrendDays = useMemo(() => {
+    const memberIds = new Set(filteredMembers.map((m) => m.id));
+    const dayStats = new Map();
+    const baseDate = new Date(selectedDate || todayIso);
+    for (let i = 9; i >= 0; i -= 1) {
+      const d = new Date(baseDate);
+      d.setDate(d.getDate() - i);
+      const iso = d.toISOString().slice(0, 10);
+      dayStats.set(iso, {
+        date: iso,
+        label: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
+        present: 0,
+        delay: 0,
+        leaveOrAbsent: 0,
+      });
+    }
+    dayStats.forEach((bucket, date) => {
+      (attendanceIndex.byDate.get(date) || EMPTY_RECORDS).forEach((r) => {
+        if (!memberIds.has(r.memberId)) return;
+        if (r.status === "present" || r.status === "wfh" || r.status === "half-day") bucket.present += 1;
+        else if (r.status === "late") bucket.delay += 1;
+        else if (r.status === "leave" || r.status === "absent") bucket.leaveOrAbsent += 1;
+      });
+    });
+    const list = Array.from(dayStats.values());
+    const maxTotal = Math.max(1, ...list.map((x) => x.present + x.delay + x.leaveOrAbsent));
+    return list.map((x) => {
+      const sum = x.present + x.delay + x.leaveOrAbsent;
+      return {
+        ...x,
+        total: sum,
+        presentPct: Math.round((x.present / maxTotal) * 100),
+        delayPct: Math.round((x.delay / maxTotal) * 100),
+        leavePct: Math.round((x.leaveOrAbsent / maxTotal) * 100),
+      };
+    });
+  }, [filteredMembers, attendanceIndex, selectedDate, todayIso]);
 
   // Filtered members for daily view (supports statusFilter too)
   const dailyFilteredMembers = useMemo(() => {
@@ -348,15 +546,13 @@ export default function AdminAttendanceManager({
     });
   }, [filteredMembers, drafts, statusFilter]);
 
+  const dailyPage = useTablePage(dailyFilteredMembers, JSON.stringify([selectedDate, groupFilter, search, statusFilter]));
+  const monthlyPage = useTablePage(monthlyReport.rows, JSON.stringify([selectedMonth, groupFilter, search]));
+
   // Individual member detail records for detailModal
   const memberDetailData = useMemo(() => {
     if (!detailMember) return null;
-    const rows = (records || [])
-      .filter(
-        (r) =>
-          r.memberId === detailMember.id &&
-          (r.month || String(r.date || "").slice(0, 7)) === detailMonth
-      )
+    const rows = [...(attendanceIndex.byMemberMonth.get(detailMember.id)?.get(detailMonth) || EMPTY_RECORDS)]
       .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 
     let present = 0;
@@ -376,8 +572,23 @@ export default function AdminAttendanceManager({
     });
 
     const pct = rows.length > 0 ? Math.round((credit / rows.length) * 100) : 0;
-    return { rows, present, delay, earlyLogout, leaveOrAbsent, workedMinutes, pct };
-  }, [detailMember, detailMonth, records]);
+    const memberWorkMap = new Map(
+      (workReports || [])
+        .filter((w) => w.memberId === detailMember.id)
+        .map((w) => [w.date, w])
+    );
+    const todayWork = memberWorkMap.get(selectedDate) || memberWorkMap.get(todayIso) || null;
+    return { rows, present, delay, earlyLogout, leaveOrAbsent, workedMinutes, pct, memberWorkMap, todayWork };
+  }, [detailMember, detailMonth, attendanceIndex, workReports, selectedDate, todayIso]);
+
+  // Work reports mapped by memberId for selectedDate (used in Excel-style Employee Works tab)
+  const dailyWorkMap = useMemo(() => {
+    const map = new Map();
+    (workReports || [])
+      .filter((w) => w.date === selectedDate)
+      .forEach((w) => map.set(w.memberId, w));
+    return map;
+  }, [workReports, selectedDate]);
 
   const updateDraft = (memberId, patch) => {
     setDrafts((prev) => ({
@@ -493,7 +704,7 @@ export default function AdminAttendanceManager({
     }
   };
 
-  const exportMonthlyExcel = () => {
+  const exportMonthlyExcel = () => runSpreadsheet((XLSX) => {
     if (!monthlyReport.rows.length) {
       setErrorMsg("No team members in this view to export.");
       return;
@@ -504,7 +715,8 @@ export default function AdminAttendanceManager({
       Role: r.member.role || "",
       Department: r.member.department || "",
       Month: formatMonthLabel(selectedMonth),
-      Present: r.counts.present,
+      "Total Logins": r.counts.logins,
+      "On-Time Present": r.counts.present,
       "Delay (After 10:10 AM)": r.counts.late,
       WFH: r.counts.wfh,
       "Half Day": r.counts["half-day"],
@@ -520,9 +732,9 @@ export default function AdminAttendanceManager({
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Monthly_Attendance");
     XLSX.writeFile(wb, `TCT_Attendance_${selectedMonth}_${groupFilter}.xlsx`);
-  };
+  });
 
-  const exportDailyExcel = () => {
+  const exportDailyExcel = () => runSpreadsheet((XLSX) => {
     if (!dailyFilteredMembers.length) {
       setErrorMsg("No team members in this daily view to export.");
       return;
@@ -550,9 +762,36 @@ export default function AdminAttendanceManager({
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Daily_Attendance");
     XLSX.writeFile(wb, `TCT_Daily_Attendance_${selectedDate}_${groupFilter}.xlsx`);
-  };
+  });
 
-  const exportMemberExcel = () => {
+  const exportWorksExcel = () => runSpreadsheet((XLSX) => {
+    if (!filteredMembers.length) {
+      setErrorMsg("No team members in this view to export.");
+      return;
+    }
+    const data = filteredMembers.map((m) => {
+      const w = dailyWorkMap.get(m.id);
+      return {
+        Date: selectedDate,
+        "Employee ID": m.employeeId || "",
+        Name: m.name,
+        Type: m.type === "intern" ? "Intern" : "Staff",
+        Role: m.role || "",
+        "Afternoon Work": w?.afternoon?.summary || "",
+        "Afternoon Time": w?.afternoon?.submittedAtDisplay || "",
+        "Afternoon Links": (w?.afternoon?.links || []).join(", "),
+        "Evening Work": w?.evening?.summary || "",
+        "Evening Time": w?.evening?.submittedAtDisplay || "",
+        "Evening Links": (w?.evening?.links || []).join(", "),
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(data);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Employee_Works");
+    XLSX.writeFile(wb, `TCT_Employee_Works_${selectedDate}_${groupFilter}.xlsx`);
+  });
+
+  const exportMemberExcel = () => runSpreadsheet((XLSX) => {
     if (!detailMember || !memberDetailData?.rows?.length) return;
     const data = memberDetailData.rows.map((r) => ({
       Date: r.date,
@@ -574,6 +813,187 @@ export default function AdminAttendanceManager({
       wb,
       `TCT_${detailMember.name.replace(/[^a-zA-Z0-9]+/g, "_")}_${detailMonth}.xlsx`
     );
+  });
+
+  const downloadMemberTemplate = () =>
+    runSpreadsheet((XLSX) => {
+      const sample = [
+        {
+          "S.NO": 1,
+          NAME: "Arun Kumar",
+          "D.O.B": "2001-05-14",
+          "PHONE NO": "9876543210",
+          "BLOOD GROUP": "O+ve",
+          ADDRESS: "Coimbatore, Tamil Nadu - 641001",
+          POSTING: "Full Stack Developer",
+          TYPE: "staff",
+          PHOTO: "",
+        },
+        {
+          "S.NO": 2,
+          NAME: "Priya S",
+          "D.O.B": "2004-08-20",
+          "PHONE NO": "9876501234",
+          "BLOOD GROUP": "B+ve",
+          ADDRESS: "Salem, Tamil Nadu - 636001",
+          POSTING: "UI/UX Intern",
+          TYPE: "intern",
+          PHOTO: "",
+        },
+      ];
+      const ws = XLSX.utils.json_to_sheet(sample);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Staff");
+      XLSX.writeFile(wb, "TCT_Staff_Import_Template.xlsx");
+    });
+
+  const handleBulkFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setErrorMsg("");
+    setSuccessMsg("");
+    await runSpreadsheet(async (XLSX) => {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array" });
+      if (!wb.SheetNames?.length) throw new Error("No worksheets found in the Excel file.");
+      const embeddedBySheet = await extractExcelEmbeddedImagesBySheet(XLSX, buf);
+
+      const normHeader = (h) => String(h || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+      const formatExcelDateCell = (val) => {
+        if (val === null || val === undefined || val === "") return "";
+        if (typeof val === "number" && XLSX.SSF?.parse_date_code) {
+          const parsed = XLSX.SSF.parse_date_code(val);
+          if (parsed?.y && parsed?.m && parsed?.d) {
+            return `${parsed.y}-${String(parsed.m).padStart(2, "0")}-${String(parsed.d).padStart(2, "0")}`;
+          }
+        }
+        return String(val).trim().replace(/\.$/, "");
+      };
+
+      const parsed = [];
+      for (const sheetName of wb.SheetNames) {
+        const ws = wb.Sheets[sheetName];
+        if (!ws) continue;
+        const grid = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+        if (!grid.length) continue;
+
+        const headerRowIdx = grid.findIndex((row) =>
+          Array.isArray(row) && row.some((cell) => ["name", "fullname", "staffname", "employeename"].includes(normHeader(cell)))
+        );
+        if (headerRowIdx === -1) continue;
+
+        const headers = grid[headerRowIdx].map(normHeader);
+        const sheetImages = embeddedBySheet.get(sheetName) || new Map();
+        const sheetDefaultType = sheetName.toLowerCase().includes("intern") ? "intern" : "staff";
+
+        for (let rIdx = headerRowIdx + 1; rIdx < grid.length; rIdx += 1) {
+          const row = grid[rIdx];
+          if (!Array.isArray(row)) continue;
+          const getCol = (keys) => {
+            for (const k of keys) {
+              const colIdx = headers.indexOf(k);
+              if (colIdx !== -1 && row[colIdx] !== undefined && row[colIdx] !== null) {
+                const rawVal = row[colIdx];
+                if (typeof rawVal === "number" || String(rawVal).trim()) return rawVal;
+              }
+            }
+            return "";
+          };
+
+          const name = String(getCol(["name", "fullname", "staffname", "employeename", "membername"]) || "").trim();
+          if (!name || name.toLowerCase() === "nan") continue;
+
+          const rawType = String(getCol(["type", "category", "employmenttype", "stafftype"]) || "").toLowerCase();
+          const type = rawType ? (rawType.includes("intern") ? "intern" : "staff") : sheetDefaultType;
+          const role = String(getCol(["posting", "role", "designation", "position", "jobrole", "title"]) || "").trim();
+          const department = String(getCol(["department", "dept", "team"]) || "").trim();
+          const phone = String(getCol(["phoneno", "phone", "mobile", "contact", "phonenumber"]) || "").trim();
+          const email = String(getCol(["email", "mail", "emailid"]) || "").trim().toLowerCase();
+          const dob = formatExcelDateCell(getCol(["dob", "dateofbirth", "birthdate"]));
+          const bloodGroup = String(getCol(["bloodgroup", "blood"]) || "").trim();
+          const address = String(getCol(["address", "location", "residentialaddress"]) || "").replace(/\s*\n\s*/g, ", ").trim();
+          const shift = String(getCol(["shift", "shifttiming", "timing"]) || "").trim() || "10:00 AM – 06:00 PM";
+          const employeeId = String(getCol(["employeeid", "empid"]) || "").trim().toUpperCase();
+          const password = String(getCol(["password", "pass"]) || "").trim();
+
+          const rawPhotoCol = String(getCol(["photo", "image", "avatar", "picture", "photourl", "imageurl", "profilepic"]) || "").trim();
+          const validPhotoCol =
+            rawPhotoCol && !["0", "nan", "null", "na", "n/a", "-"].includes(rawPhotoCol.toLowerCase()) ? rawPhotoCol : "";
+          const photo = sheetImages.get(rIdx) || validPhotoCol || "";
+
+          parsed.push({
+            sheetName,
+            name,
+            type,
+            role,
+            department,
+            phone,
+            email,
+            dob,
+            bloodGroup,
+            address,
+            shift,
+            employeeId,
+            password,
+            photo,
+          });
+        }
+      }
+
+      if (!parsed.length) {
+        throw new Error("No valid rows found across any sheet. Make sure your sheets have a 'NAME' column.");
+      }
+      setBulkFileName(file.name);
+      setBulkRows(parsed);
+    });
+  };
+
+  const handleBulkImportSubmit = async () => {
+    if (!bulkRows.length || !onBulkAddMembers) return;
+    setBulkImporting(true);
+    setErrorMsg("");
+    setSuccessMsg("");
+    const total = bulkRows.length;
+    const batchSize = 4;
+    let totalAdded = 0;
+    let totalSkipped = 0;
+    setBulkProgress({ done: 0, total, added: 0, skipped: 0, currentName: bulkRows[0]?.name || "" });
+    try {
+      for (let i = 0; i < total; i += batchSize) {
+        const batch = bulkRows.slice(i, i + batchSize);
+        setBulkProgress({
+          done: i,
+          total,
+          added: totalAdded,
+          skipped: totalSkipped,
+          currentName: batch.map((b) => b.name).join(", "),
+        });
+        const res = await onBulkAddMembers(batch);
+        totalAdded += res?.addedCount || 0;
+        totalSkipped += res?.skippedCount || 0;
+        setBulkProgress({
+          done: Math.min(i + batch.length, total),
+          total,
+          added: totalAdded,
+          skipped: totalSkipped,
+          currentName: batch[batch.length - 1]?.name || "",
+        });
+      }
+      setSuccessMsg(
+        `Imported ${totalAdded} team member(s) from Excel!${
+          totalSkipped > 0 ? ` (${totalSkipped} skipped as duplicate/invalid)` : ""
+        }`
+      );
+      setBulkRows([]);
+      setBulkFileName("");
+      setShowBulkImport(false);
+    } catch (err) {
+      setErrorMsg(err.message || "Failed to import members from Excel.");
+    } finally {
+      setBulkImporting(false);
+      setBulkProgress(null);
+    }
   };
 
   return (
@@ -612,8 +1032,20 @@ export default function AdminAttendanceManager({
             </button>
             <button
               type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => {
+                setShowBulkImport((v) => !v);
+                setShowMemberForm(false);
+              }}
+            >
+              <i className={`bi ${showBulkImport ? "bi-x-lg" : "bi-file-earmark-arrow-up"} me-1`}></i>
+              {showBulkImport ? "Close Import" : "Import Excel"}
+            </button>
+            <button
+              type="button"
               className="btn btn-primary btn-sm"
               onClick={() => {
+                setShowBulkImport(false);
                 if (showMemberForm) {
                   resetMemberForm();
                 } else {
@@ -629,10 +1061,23 @@ export default function AdminAttendanceManager({
             <button
               type="button"
               className="btn btn-outline btn-sm"
-              onClick={viewMode === "daily" ? exportDailyExcel : exportMonthlyExcel}
+              onClick={
+                viewMode === "daily"
+                  ? exportDailyExcel
+                  : viewMode === "works"
+                  ? exportWorksExcel
+                  : exportMonthlyExcel
+              }
+              disabled={spreadsheetBusy}
             >
               <i className="bi bi-file-earmark-excel me-1"></i>{" "}
-              {viewMode === "daily" ? "Export Daily Excel" : "Export Monthly Excel"}
+              {spreadsheetBusy
+                ? "Preparing spreadsheet…"
+                : viewMode === "daily"
+                ? "Export Daily Excel"
+                : viewMode === "works"
+                ? "Export Works Excel"
+                : "Export Monthly Excel"}
             </button>
           </div>
         </div>
@@ -680,6 +1125,14 @@ export default function AdminAttendanceManager({
             >
               <i className="bi bi-calendar3 me-1"></i> Monthly Summary
             </button>
+            <button
+              type="button"
+              className={`admin-preset-pill ${viewMode === "works" ? "active" : ""}`}
+              style={{ padding: "7px 14px", fontSize: "12.5px" }}
+              onClick={() => setViewMode("works")}
+            >
+              <i className="bi bi-file-earmark-spreadsheet me-1"></i> Employee Works
+            </button>
           </div>
         </div>
 
@@ -709,9 +1162,7 @@ export default function AdminAttendanceManager({
             <span>&middot; Early Logout: <strong>&lt; 05:50 PM</strong></span>
             <span>&middot; Auto-Logout: <strong>08:00 PM</strong></span>
           </div>
-          <strong style={{ fontVariantNumeric: "tabular-nums" }}>
-            <i className="bi bi-clock me-1"></i> IST: {liveIstTime}
-          </strong>
+          <AttendanceClock />
         </div>
 
         {successMsg && (
@@ -726,6 +1177,205 @@ export default function AdminAttendanceManager({
         )}
       </div>
 
+      {/* Bulk Excel Import Panel */}
+      {showBulkImport && (
+        <div className="admin-offer-card" style={{ marginBottom: 20 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+            <div>
+              <h4 style={{ margin: 0, fontSize: "1.08rem", fontWeight: 800, color: "#0f172a" }}>
+                <i className="bi bi-file-earmark-spreadsheet-fill text-success me-2"></i>
+                Bulk Import Staff &amp; Interns from Excel
+              </h4>
+              <p className="admin-note" style={{ margin: "2px 0 0" }}>
+                Upload an Excel/CSV sheet with columns: <strong>Name</strong>, <strong>Role</strong>, <strong>Type</strong> (staff/intern), Department, Phone, Email. Employee IDs &amp; default passwords auto-generate.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button type="button" className="btn btn-outline btn-sm" onClick={downloadMemberTemplate} disabled={spreadsheetBusy}>
+                <i className="bi bi-download me-1"></i> Sample Excel
+              </button>
+              <label className="btn btn-primary btn-sm" style={{ cursor: "pointer", margin: 0 }}>
+                <i className="bi bi-upload me-1"></i> Choose Excel / CSV
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  style={{ display: "none" }}
+                  onChange={handleBulkFileChange}
+                />
+              </label>
+            </div>
+          </div>
+
+          {spreadsheetBusy && (
+            <div className="banner ok" style={{ marginBottom: 12 }}>
+              <i className="bi bi-hourglass-split me-2"></i>
+              Reading Excel sheets &amp; extracting photos... Please wait.
+            </div>
+          )}
+
+          {bulkProgress && (
+            <div
+              style={{
+                background: "#eff6ff",
+                border: "1px solid #bfdbfe",
+                borderRadius: 12,
+                padding: "12px 16px",
+                marginBottom: 14,
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+                <strong style={{ fontSize: "13px", color: "#1d4ed8" }}>
+                  <i className="bi bi-cloud-arrow-up-fill me-2"></i>
+                  Importing {bulkProgress.done} / {bulkProgress.total} members (
+                  {Math.round((bulkProgress.done / Math.max(1, bulkProgress.total)) * 100)}%)
+                </strong>
+                <span style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>
+                  Added: <strong className="text-success">{bulkProgress.added}</strong>
+                  {bulkProgress.skipped > 0 ? (
+                    <> · Skipped: <strong className="text-warning-emphasis">{bulkProgress.skipped}</strong></>
+                  ) : null}
+                </span>
+              </div>
+              <div className="finance-cat-track" style={{ height: 10, background: "#dbeafe" }}>
+                <div
+                  className="finance-cat-fill"
+                  style={{
+                    width: `${Math.round((bulkProgress.done / Math.max(1, bulkProgress.total)) * 100)}%`,
+                    background: "linear-gradient(90deg, #2563eb 0%, #0ea5e9 100%)",
+                    transition: "width 0.25s ease",
+                  }}
+                />
+              </div>
+              {bulkProgress.currentName && (
+                <div style={{ fontSize: "11.5px", color: "#475569", marginTop: 6 }}>
+                  Processing: <strong>{bulkProgress.currentName}</strong>
+                </div>
+              )}
+            </div>
+          )}
+
+          {bulkRows.length > 0 && (
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                <span className="badge bg-primary-subtle text-primary">
+                  <i className="bi bi-file-earmark-excel me-1"></i>
+                  {bulkFileName} &middot; {bulkRows.length} members extracted
+                </span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => {
+                      setBulkRows([]);
+                      setBulkFileName("");
+                    }}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={bulkImporting}
+                    onClick={handleBulkImportSubmit}
+                  >
+                    <i className="bi bi-people-fill me-1"></i>
+                    {bulkImporting ? "Importing..." : `Import ${bulkRows.length} Members Now`}
+                  </button>
+                </div>
+              </div>
+
+              <div className="admin-table-wrap" style={{ maxHeight: 300, overflowY: "auto" }}>
+                <table className="admin-table excel-sheet-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 40 }}>#</th>
+                      <th>Sheet</th>
+                      <th style={{ width: 54 }}>Photo</th>
+                      <th>Name</th>
+                      <th>Type (Click to toggle)</th>
+                      <th>Posting / Role</th>
+                      <th>Phone</th>
+                      <th>D.O.B</th>
+                      <th>Blood</th>
+                      <th>Address</th>
+                      <th style={{ width: 50 }}>Remove</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {bulkRows.map((row, idx) => (
+                      <tr key={`${row.name}-${idx}`}>
+                        <td style={{ textAlign: "center", color: "#64748b" }}>{idx + 1}</td>
+                        <td><span className="badge bg-secondary-subtle text-secondary">{row.sheetName || "Sheet1"}</span></td>
+                        <td style={{ textAlign: "center" }}>
+                          {row.photo ? (
+                            <img
+                              src={row.photo}
+                              alt={row.name}
+                              style={{ width: 34, height: 34, borderRadius: "50%", objectFit: "cover", border: "1.5px solid #cbd5e1" }}
+                            />
+                          ) : (
+                            <span
+                              style={{
+                                width: 34,
+                                height: 34,
+                                borderRadius: "50%",
+                                background: "#eff6ff",
+                                color: "#1d4ed8",
+                                fontWeight: 700,
+                                fontSize: "12px",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                              }}
+                            >
+                              {getInitials(row.name)}
+                            </span>
+                          )}
+                        </td>
+                        <td><strong>{row.name}</strong></td>
+                        <td>
+                          <button
+                            type="button"
+                            style={{ border: "none", background: "transparent", padding: 0, cursor: "pointer" }}
+                            onClick={() =>
+                              setBulkRows((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, type: r.type === "intern" ? "staff" : "intern" } : r
+                                )
+                              )
+                            }
+                            title="Click to switch Staff / Intern"
+                          >
+                            <span className={`badge rounded-pill ${row.type === "intern" ? "bg-warning-subtle text-warning-emphasis" : "bg-primary-subtle text-primary"}`}>
+                              {row.type === "intern" ? "Intern" : "Staff"}
+                            </span>
+                          </button>
+                        </td>
+                        <td>{row.role || "—"}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>{row.phone || "—"}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>{row.dob || "—"}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>{row.bloodGroup || "—"}</td>
+                        <td style={{ maxWidth: 200, fontSize: "12px" }}>{row.address || "—"}</td>
+                        <td style={{ textAlign: "center" }}>
+                          <button
+                            type="button"
+                            className="link-btn text-danger"
+                            onClick={() => setBulkRows((prev) => prev.filter((_, i) => i !== idx))}
+                            title="Remove row"
+                          >
+                            <i className="bi bi-trash"></i>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Add / Edit Staff or Intern Form */}
       {showMemberForm && (
         <div className="admin-offer-card" style={{ borderColor: "#93c5fd", background: "#f8fbff" }}>
@@ -734,6 +1384,20 @@ export default function AdminAttendanceManager({
             {editingMemberId ? "Edit Team Member" : "Add Staff or Intern to Attendance"}
           </h4>
           <form onSubmit={handleSaveMember} className="finance-form-grid">
+            <div>
+              <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px" }}>
+                Employee ID <span className="text-muted" style={{ fontWeight: 400 }}>(Auto-generated if blank)</span>
+              </label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder={mType === "intern" ? "Auto: TCT-INT-001" : "Auto: TCT-EMP-001"}
+                value={mEmployeeId}
+                disabled={Boolean(editingMemberId)}
+                onChange={(e) => setMEmployeeId(e.target.value.toUpperCase())}
+              />
+            </div>
+
             <div>
               <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px" }}>
                 Full Name <span className="text-danger">*</span>
@@ -803,27 +1467,49 @@ export default function AdminAttendanceManager({
 
             <div>
               <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px" }}>
-                Login Email ID
+                Email <span className="text-muted" style={{ fontWeight: 400 }}>(Optional)</span>
               </label>
               <input
                 type="email"
                 className="form-control"
-                placeholder="employee@trendcode.com"
+                placeholder="optional@trendcode.com"
                 value={mEmail}
                 onChange={(e) => setMEmail(e.target.value)}
               />
             </div>
 
             <div>
-              <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px" }}>
-                {editingMemberId ? "New Password (Optional)" : "Portal Password"}
-              </label>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px", margin: 0 }}>
+                  {editingMemberId ? "Modify Password (Optional)" : "Portal Password"}
+                </label>
+                {editingMemberId && mEmployeeId && (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    style={{ fontSize: "11.5px", padding: 0 }}
+                    onClick={async () => {
+                      setErrorMsg("");
+                      setSuccessMsg("");
+                      try {
+                        await onUpdateMember(editingMemberId, { resetPasswordToId: true });
+                        setSuccessMsg(`Reset password for ${mName} back to Employee ID (${mEmployeeId}).`);
+                        setMPassword("");
+                      } catch (err) {
+                        setErrorMsg(err.message || "Failed to reset password.");
+                      }
+                    }}
+                  >
+                    Reset to {mEmployeeId}
+                  </button>
+                )}
+              </div>
               <div style={{ position: "relative" }}>
                 <input
                   type={showMPassword ? "text" : "password"}
                   className="form-control"
                   style={{ paddingRight: 38 }}
-                  placeholder={editingMemberId ? "Leave blank to keep current" : "Min 4 characters"}
+                  placeholder={editingMemberId ? "Leave blank to keep current" : "Blank = Employee ID"}
                   value={mPassword}
                   onChange={(e) => setMPassword(e.target.value)}
                 />
@@ -857,6 +1543,82 @@ export default function AdminAttendanceManager({
                 placeholder="10:00 AM – 06:00 PM"
                 value={mShift}
                 onChange={(e) => setMShift(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px" }}>
+                Profile Photo (Upload or URL)
+              </label>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                {mPhoto && (
+                  <img
+                    src={mPhoto}
+                    alt="Preview"
+                    style={{ width: 38, height: 38, borderRadius: "50%", objectFit: "cover", border: "1.5px solid #cbd5e1", flexShrink: 0 }}
+                  />
+                )}
+                <input
+                  type="text"
+                  className="form-control"
+                  placeholder="https://... or upload image"
+                  value={mPhoto.startsWith("data:") ? "(Uploaded Photo)" : mPhoto}
+                  onChange={(e) => setMPhoto(e.target.value)}
+                />
+                <label className="btn btn-outline btn-sm" style={{ cursor: "pointer", margin: 0, whiteSpace: "nowrap" }}>
+                  <i className="bi bi-camera me-1"></i> Upload
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: "none" }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      const dataUrl = await compressImageBlobToDataUrl(file);
+                      if (dataUrl) setMPhoto(dataUrl);
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px" }}>
+                Date of Birth (D.O.B)
+              </label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder="YYYY-MM-DD"
+                value={mDob}
+                onChange={(e) => setMDob(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px" }}>
+                Blood Group
+              </label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder="e.g. O+ve, A1+"
+                value={mBloodGroup}
+                onChange={(e) => setMBloodGroup(e.target.value)}
+              />
+            </div>
+
+            <div style={{ gridColumn: "1 / -1" }}>
+              <label className="form-label" style={{ fontWeight: 600, fontSize: "12.5px" }}>
+                Address
+              </label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder="Full residential address"
+                value={mAddress}
+                onChange={(e) => setMAddress(e.target.value)}
               />
             </div>
 
@@ -926,6 +1688,55 @@ export default function AdminAttendanceManager({
             <span>Cutoff: 10:10 AM / 5:50 PM</span>
             <span>{monthlyReport.avgPct}% month avg</span>
           </div>
+        </div>
+      </div>
+
+      {/* Admin Attendance Trend Graph (Last 10 Days) */}
+      <div className="admin-offer-card" style={{ padding: 20 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+          <div>
+            <h4 style={{ margin: 0, fontSize: "1rem", fontWeight: 700, color: "#0f172a" }}>
+              <i className="bi bi-bar-chart-fill text-primary me-2"></i>10-Day Attendance Trend Graph
+            </h4>
+            <small className="text-muted">Click any day bar to inspect that date&apos;s attendance</small>
+          </div>
+          <div style={{ display: "flex", gap: 12, fontSize: "11.5px", fontWeight: 700 }}>
+            <span style={{ color: "#16a34a" }}>● Present</span>
+            <span style={{ color: "#f59e0b" }}>● Delay</span>
+            <span style={{ color: "#ef4444" }}>● Leave / Absent</span>
+          </div>
+        </div>
+
+        <div className="finance-bar-chart" style={{ height: 185 }}>
+          {adminTrendDays.map((d) => {
+            const isSel = d.date === selectedDate;
+            return (
+              <button
+                key={d.date}
+                type="button"
+                className={`finance-bar-col ${isSel ? "active" : ""}`}
+                onClick={() => {
+                  setViewMode("daily");
+                  setSelectedDate(d.date);
+                }}
+                title={`${d.label}: ${d.present} Present, ${d.delay} Delay, ${d.leaveOrAbsent} Leave/Absent`}
+              >
+                <span className="finance-bar-amt">{d.total}</span>
+                <div className="finance-bar-track" style={{ flexDirection: "column-reverse", justifyContent: "flex-start" }}>
+                  {d.presentPct > 0 && (
+                    <div style={{ width: "100%", height: `${d.presentPct}%`, background: "#16a34a" }} />
+                  )}
+                  {d.delayPct > 0 && (
+                    <div style={{ width: "100%", height: `${d.delayPct}%`, background: "#f59e0b" }} />
+                  )}
+                  {d.leavePct > 0 && (
+                    <div style={{ width: "100%", height: `${d.leavePct}%`, background: "#ef4444" }} />
+                  )}
+                </div>
+                <span className="finance-bar-lbl">{d.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -1020,7 +1831,7 @@ export default function AdminAttendanceManager({
                   </tr>
                 </thead>
                 <tbody>
-                  {dailyFilteredMembers.map((m) => {
+                  {dailyPage.rows.map((m) => {
                     const draft = drafts[m.id] || {};
                     const isSavingRow = savingMemberId === m.id || busyMemberId === m.id;
                     const activeMeta = STATUS_MAP[draft.status];
@@ -1040,12 +1851,28 @@ export default function AdminAttendanceManager({
                               {getInitials(m.name)}
                             </div>
                             <div>
-                              <strong>{m.name}</strong>
+                              <button
+                                type="button"
+                                className="link-btn"
+                                style={{ padding: 0, fontWeight: 700, fontSize: "14px", color: "#0f172a", textAlign: "left" }}
+                                onClick={() => {
+                                  setDetailMonth(selectedDate.slice(0, 7));
+                                  setDetailMember(m);
+                                }}
+                                title="Click to view today's work report & full attendance"
+                              >
+                                {m.name}
+                              </button>
+                              {m.employeeId && (
+                                <code className="ms-2" style={{ fontSize: "11px", background: "#f1f5f9", padding: "1px 6px", borderRadius: 4, color: "#0f172a" }}>
+                                  {m.employeeId}
+                                </code>
+                              )}
                               {m.hasLogin && (
                                 <span
                                   className="badge bg-success-subtle text-success ms-2"
                                   style={{ fontSize: "10px" }}
-                                  title={`Portal Login: ${m.email}`}
+                                  title={`Portal Login ID: ${m.employeeId || m.email} (Default pass: ${m.employeeId || "custom"})`}
                                 >
                                   <i className="bi bi-shield-check me-1"></i>Login Active
                                 </span>
@@ -1224,6 +2051,187 @@ export default function AdminAttendanceManager({
                   })}
                 </tbody>
               </table>
+              <AdminTablePagination {...dailyPage} />
+            </div>
+          )}
+        </div>
+      ) : viewMode === "works" ? (
+        /* Excel-Style Employee Works Sheet */
+        <div className="admin-offer-card">
+          <div className="admin-gallery-toolbar" style={{ marginBottom: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <label className="form-label" style={{ fontWeight: 700, fontSize: "12px", margin: "0 0 4px" }}>
+                  Work Report Date
+                </label>
+                <input
+                  type="date"
+                  className="form-control form-control-sm"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                />
+              </div>
+              <div style={{ position: "relative", alignSelf: "flex-end" }}>
+                <i
+                  className="bi bi-search"
+                  style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }}
+                ></i>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  placeholder="Search employee or work..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  style={{ paddingLeft: 34, width: 230 }}
+                />
+              </div>
+            </div>
+            <span className="badge bg-success-subtle text-success px-3 py-2 rounded-pill" style={{ fontSize: "12px" }}>
+              <i className="bi bi-file-earmark-spreadsheet-fill me-1"></i> Live Excel Sheet View
+            </span>
+          </div>
+
+          {!filteredMembers.length ? (
+            <div className="admin-empty">
+              <i className="bi bi-file-earmark-spreadsheet"></i> No team members found for this filter.
+            </div>
+          ) : (
+            <div className="admin-table-wrap">
+              <table className="admin-table excel-sheet-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 42 }}>#</th>
+                    <th>Date</th>
+                    <th>Emp ID</th>
+                    <th>Employee</th>
+                    <th>Afternoon Time</th>
+                    <th>Afternoon Work &amp; Links</th>
+                    <th>Evening Time</th>
+                    <th>Evening Work &amp; Links</th>
+                    <th>Attendance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredMembers.map((m, idx) => {
+                    const w = dailyWorkMap.get(m.id);
+                    const d = drafts[m.id] || {};
+                    const st = STATUS_MAP[d.status];
+                    return (
+                      <tr key={m.id}>
+                        <td style={{ textAlign: "center", color: "#64748b", fontWeight: 700 }}>{idx + 1}</td>
+                        <td style={{ whiteSpace: "nowrap", fontWeight: 700, color: "#0f172a", fontSize: "12px" }}>
+                          {selectedDate}
+                        </td>
+                        <td>
+                          <code style={{ fontSize: "11.5px", fontWeight: 700, color: "#0f172a" }}>
+                            {m.employeeId || "—"}
+                          </code>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="link-btn"
+                            style={{ padding: 0, fontWeight: 700, color: "#0d6efd", textAlign: "left" }}
+                            onClick={() => {
+                              setDetailMonth(selectedDate.slice(0, 7));
+                              setDetailMember(m);
+                            }}
+                          >
+                            {m.name}
+                          </button>
+                          <div className="admin-note" style={{ marginTop: 2 }}>
+                            {m.type === "intern" ? "Intern" : "Staff"} · {m.role || "—"}
+                          </div>
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          {w?.afternoon?.submittedAtDisplay ? (
+                            <span className="badge bg-warning-subtle text-warning-emphasis" style={{ fontSize: "11px" }}>
+                              <i className="bi bi-clock me-1"></i>{w.afternoon.submittedAtDisplay}
+                            </span>
+                          ) : (
+                            <span className="text-muted" style={{ fontSize: "12px" }}>—</span>
+                          )}
+                        </td>
+                        <td style={{ minWidth: 220 }}>
+                          {w?.afternoon ? (
+                            <div>
+                              <div style={{ fontSize: "13px", color: "#0f172a", whiteSpace: "pre-wrap" }}>
+                                {w.afternoon.summary}
+                              </div>
+                              {(w.afternoon.links || []).length > 0 && (
+                                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
+                                  {w.afternoon.links.map((url, i) => (
+                                    <a
+                                      key={i}
+                                      href={url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="badge bg-primary-subtle text-primary text-decoration-none"
+                                      style={{ fontSize: "10.5px" }}
+                                    >
+                                      <i className="bi bi-link-45deg"></i> Link {i + 1}
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-muted" style={{ fontSize: "12px" }}>Not submitted</span>
+                          )}
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          {w?.evening?.submittedAtDisplay ? (
+                            <span className="badge bg-primary-subtle text-primary" style={{ fontSize: "11px" }}>
+                              <i className="bi bi-clock me-1"></i>{w.evening.submittedAtDisplay}
+                            </span>
+                          ) : (
+                            <span className="text-muted" style={{ fontSize: "12px" }}>—</span>
+                          )}
+                        </td>
+                        <td style={{ minWidth: 220 }}>
+                          {w?.evening ? (
+                            <div>
+                              <div style={{ fontSize: "13px", color: "#0f172a", whiteSpace: "pre-wrap" }}>
+                                {w.evening.summary}
+                              </div>
+                              {(w.evening.links || []).length > 0 && (
+                                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
+                                  {w.evening.links.map((url, i) => (
+                                    <a
+                                      key={i}
+                                      href={url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="badge bg-primary-subtle text-primary text-decoration-none"
+                                      style={{ fontSize: "10.5px" }}
+                                    >
+                                      <i className="bi bi-link-45deg"></i> Link {i + 1}
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-muted" style={{ fontSize: "12px" }}>Not submitted</span>
+                          )}
+                        </td>
+                        <td>
+                          {st ? (
+                            <span
+                              className="badge rounded-pill fw-semibold px-2 py-1"
+                              style={{ background: st.bg, color: st.color, fontSize: "11px" }}
+                            >
+                              {st.label}
+                            </span>
+                          ) : (
+                            <span className="text-muted" style={{ fontSize: "12px" }}>—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
@@ -1271,7 +2279,8 @@ export default function AdminAttendanceManager({
                   <tr>
                     <th>Member</th>
                     <th>Type</th>
-                    <th>Present</th>
+                    <th>Logins</th>
+                    <th>On-Time</th>
                     <th>Delay</th>
                     <th>WFH</th>
                     <th>Half Day</th>
@@ -1284,7 +2293,7 @@ export default function AdminAttendanceManager({
                   </tr>
                 </thead>
                 <tbody>
-                  {monthlyReport.rows.map(({ member, counts, credit, totalWorkedMinutes, totalMarked, pct }) => (
+                  {monthlyPage.rows.map(({ member, counts, credit, totalWorkedMinutes, totalMarked, pct }) => (
                     <tr key={member.id}>
                       <td>
                         <strong>{member.name}</strong>
@@ -1304,6 +2313,7 @@ export default function AdminAttendanceManager({
                           {member.type === "intern" ? "Intern" : "Staff"}
                         </span>
                       </td>
+                      <td><strong className="text-primary">{counts.logins}</strong></td>
                       <td><strong className="text-success">{counts.present}</strong></td>
                       <td><strong className="text-warning-emphasis">{counts.late}</strong></td>
                       <td>{counts.wfh}</td>
@@ -1346,6 +2356,7 @@ export default function AdminAttendanceManager({
                   ))}
                 </tbody>
               </table>
+              <AdminTablePagination {...monthlyPage} />
             </div>
           )}
         </div>
@@ -1393,16 +2404,20 @@ export default function AdminAttendanceManager({
                 <button
                   type="button"
                   className="btn btn-outline btn-sm"
-                  disabled={!memberDetailData.rows.length}
+                  disabled={spreadsheetBusy || !memberDetailData.rows.length}
                   onClick={exportMemberExcel}
                 >
                   <i className="bi bi-file-earmark-excel me-1"></i> Export {detailMember.name} Excel
                 </button>
               </div>
 
-              <div className="offer-preview-summary" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", marginBottom: 16 }}>
+              <div className="offer-preview-summary" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", marginBottom: 16 }}>
                 <div className="offer-summary-chip">
-                  <span>Present</span>
+                  <span>Total Logins</span>
+                  <strong style={{ color: "#0284c7" }}>{memberDetailData.present + memberDetailData.delay} days</strong>
+                </div>
+                <div className="offer-summary-chip">
+                  <span>On-Time</span>
                   <strong style={{ color: "#16a34a" }}>{memberDetailData.present} days</strong>
                 </div>
                 <div className="offer-summary-chip">
@@ -1420,6 +2435,83 @@ export default function AdminAttendanceManager({
                 <div className="offer-summary-chip">
                   <span>Total Worked &amp; %</span>
                   <strong>{formatMinutesLabel(memberDetailData.workedMinutes)} ({memberDetailData.pct}%)</strong>
+                </div>
+              </div>
+
+              {/* Today's / Selected Date Work Report Highlight */}
+              <div
+                style={{
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: 12,
+                  padding: "14px 16px",
+                  marginBottom: 18,
+                }}
+              >
+                <div style={{ fontSize: "12.5px", fontWeight: 800, textTransform: "uppercase", color: "#0f172a", marginBottom: 10 }}>
+                  <i className="bi bi-journal-check text-primary me-1"></i> Work Report ({memberDetailData.todayWork?.date || selectedDate})
+                </div>
+                <div className="portal-work-grid">
+                  <div>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#b45309", marginBottom: 4 }}>
+                      <i className="bi bi-sun-fill me-1"></i> Afternoon Report{" "}
+                      {memberDetailData.todayWork?.afternoon?.submittedAtDisplay
+                        ? `(${memberDetailData.todayWork.afternoon.submittedAtDisplay})`
+                        : ""}
+                    </div>
+                    {memberDetailData.todayWork?.afternoon ? (
+                      <>
+                        <p style={{ margin: "0 0 6px", fontSize: "13px", color: "#1e293b", whiteSpace: "pre-wrap" }}>
+                          {memberDetailData.todayWork.afternoon.summary}
+                        </p>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {(memberDetailData.todayWork.afternoon.links || []).map((url, i) => (
+                            <a
+                              key={i}
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="badge bg-primary-subtle text-primary text-decoration-none"
+                            >
+                              <i className="bi bi-link-45deg"></i> {url}
+                            </a>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-muted" style={{ fontSize: "12px" }}>No afternoon report submitted.</span>
+                    )}
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#1d4ed8", marginBottom: 4 }}>
+                      <i className="bi bi-moon-stars-fill me-1"></i> Evening Report{" "}
+                      {memberDetailData.todayWork?.evening?.submittedAtDisplay
+                        ? `(${memberDetailData.todayWork.evening.submittedAtDisplay})`
+                        : ""}
+                    </div>
+                    {memberDetailData.todayWork?.evening ? (
+                      <>
+                        <p style={{ margin: "0 0 6px", fontSize: "13px", color: "#1e293b", whiteSpace: "pre-wrap" }}>
+                          {memberDetailData.todayWork.evening.summary}
+                        </p>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {(memberDetailData.todayWork.evening.links || []).map((url, i) => (
+                            <a
+                              key={i}
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="badge bg-primary-subtle text-primary text-decoration-none"
+                            >
+                              <i className="bi bi-link-45deg"></i> {url}
+                            </a>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-muted" style={{ fontSize: "12px" }}>No evening report submitted.</span>
+                    )}
+                  </div>
                 </div>
               </div>
 

@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import * as XLSX from "xlsx";
+import AdminTablePagination, { useTablePage } from "./AdminTablePagination.jsx";
+import useSpreadsheetAction from "./useSpreadsheetAction.js";
 
 const EXPENSE_CATEGORIES = [
   { name: "Salaries & Stipends", color: "#2563eb", icon: "bi-people-fill" },
@@ -130,6 +131,8 @@ export default function AdminFinanceManager({
   onUpdateExpense,
   onImportExpenses,
   onDeleteExpense,
+  onLockFinance,
+  onChangeFinanceLock,
   deletingId = "",
 }) {
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -157,8 +160,13 @@ export default function AdminFinanceManager({
   const [submitting, setSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const { spreadsheetBusy, runSpreadsheet } = useSpreadsheetAction(setErrorMsg);
   const [importPreview, setImportPreview] = useState(null);
   const [importing, setImporting] = useState(false);
+  const [showLockModal, setShowLockModal] = useState(false);
+  const [curPass, setCurPass] = useState("");
+  const [newPass, setNewPass] = useState("");
+  const [savingLock, setSavingLock] = useState(false);
   const fileInputRef = useRef(null);
   const formSectionRef = useRef(null);
 
@@ -306,6 +314,7 @@ export default function AdminFinanceManager({
     () => filteredRows.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
     [filteredRows]
   );
+  const ledgerPage = useTablePage(filteredRows, JSON.stringify([selectedMonth, showAllMonths, categoryFilter, modeFilter, search]));
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -378,7 +387,7 @@ export default function AdminFinanceManager({
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
-    try {
+    await runSpreadsheet(async (XLSX) => {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: "array", cellDates: true });
       const firstSheet = wb.SheetNames[0];
@@ -444,11 +453,8 @@ export default function AdminFinanceManager({
         skipped,
         totalAmount: totalImportAmount,
       });
-    } catch (err) {
-      setErrorMsg(`Could not read Excel file: ${err.message}`);
-    } finally {
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
+    });
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const confirmImport = async () => {
@@ -472,7 +478,7 @@ export default function AdminFinanceManager({
     }
   };
 
-  const downloadSampleTemplate = () => {
+  const downloadSampleTemplate = () => runSpreadsheet((XLSX) => {
     const sample = [
       {
         Date: todayIso,
@@ -506,9 +512,9 @@ export default function AdminFinanceManager({
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Expenses_Template");
     XLSX.writeFile(wb, "TCT_Expenses_Import_Template.xlsx");
-  };
+  });
 
-  const exportCurrentReport = () => {
+  const exportCurrentReport = () => runSpreadsheet((XLSX) => {
     if (!filteredRows.length) {
       setErrorMsg("No expenses in the current view to export.");
       return;
@@ -529,7 +535,7 @@ export default function AdminFinanceManager({
     XLSX.utils.book_append_sheet(wb, ws, "Company_Expenses");
     const suffix = showAllMonths ? "All_Months" : selectedMonth;
     XLSX.writeFile(wb, `TCT_Finance_Report_${suffix}.xlsx`);
-  };
+  });
 
   return (
     <div className="finance-wrap">
@@ -549,6 +555,7 @@ export default function AdminFinanceManager({
               type="button"
               className="btn btn-outline btn-sm"
               onClick={downloadSampleTemplate}
+              disabled={spreadsheetBusy}
               title="Download Sample Excel Template"
             >
               <i className="bi bi-file-earmark-spreadsheet me-1"></i> Sample Excel
@@ -557,6 +564,7 @@ export default function AdminFinanceManager({
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => fileInputRef.current?.click()}
+              disabled={spreadsheetBusy}
             >
               <i className="bi bi-upload me-1"></i> Upload Old Excel / CSV
             </button>
@@ -564,9 +572,30 @@ export default function AdminFinanceManager({
               type="button"
               className="btn btn-outline btn-sm"
               onClick={exportCurrentReport}
+              disabled={spreadsheetBusy}
             >
-              <i className="bi bi-download me-1"></i> Export Excel
+              <i className="bi bi-download me-1"></i> {spreadsheetBusy ? "Preparing spreadsheet…" : "Export Excel"}
             </button>
+            {onChangeFinanceLock && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setShowLockModal((v) => !v)}
+                title="Change Finance Lock Passcode"
+              >
+                <i className="bi bi-key-fill me-1"></i> Change Lock
+              </button>
+            )}
+            {onLockFinance && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm text-danger"
+                onClick={onLockFinance}
+                title="Lock Finance Vault"
+              >
+                <i className="bi bi-lock-fill me-1"></i> Lock Finance
+              </button>
+            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -631,6 +660,63 @@ export default function AdminFinanceManager({
           </div>
         )}
       </div>
+
+      {/* Change Finance Lock Passcode Panel */}
+      {showLockModal && onChangeFinanceLock && (
+        <div className="admin-offer-card" style={{ borderColor: "#cbd5e1", background: "#f8fafc" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <h4 style={{ margin: 0, fontSize: "1rem", fontWeight: 700, color: "#0f172a" }}>
+              <i className="bi bi-shield-lock-fill text-primary me-2"></i>Change Finance Lock Passcode
+            </h4>
+            <button type="button" className="btn-close" onClick={() => setShowLockModal(false)} aria-label="Close" />
+          </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setErrorMsg("");
+              setSuccessMsg("");
+              setSavingLock(true);
+              try {
+                const res = await onChangeFinanceLock({ currentPasscode: curPass, newPasscode: newPass });
+                setSuccessMsg(res?.message || "Finance lock passcode updated!");
+                setCurPass("");
+                setNewPass("");
+                setShowLockModal(false);
+              } catch (err) {
+                setErrorMsg(err.message || "Failed to update passcode.");
+              } finally {
+                setSavingLock(false);
+              }
+            }}
+            style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}
+          >
+            <div style={{ flex: "1 1 200px" }}>
+              <label className="form-label" style={{ fontSize: "12.5px", fontWeight: 600 }}>Current Passcode</label>
+              <input
+                type="password"
+                className="form-control form-control-sm"
+                value={curPass}
+                onChange={(e) => setCurPass(e.target.value)}
+                required
+              />
+            </div>
+            <div style={{ flex: "1 1 200px" }}>
+              <label className="form-label" style={{ fontSize: "12.5px", fontWeight: 600 }}>New Passcode (min 4 chars)</label>
+              <input
+                type="password"
+                className="form-control form-control-sm"
+                value={newPass}
+                onChange={(e) => setNewPass(e.target.value)}
+                minLength={4}
+                required
+              />
+            </div>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={savingLock}>
+              {savingLock ? "Updating..." : "Update Passcode"}
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Excel Import Preview Modal/Panel */}
       {importPreview && (
@@ -1026,7 +1112,7 @@ export default function AdminFinanceManager({
               {showAllMonths ? "All Months" : formatMonthLabel(selectedMonth)})
             </h3>
             <span style={{ fontSize: "13px", color: "#64748b" }}>
-              Showing <strong>{filteredRows.length}</strong> entries &middot; Filtered Total:{" "}
+              <strong>{filteredRows.length}</strong> matching entries &middot; Filtered Total:{" "}
               <strong style={{ color: "#0f172a" }}>{formatINR(filteredTotal)}</strong>
             </span>
           </div>
@@ -1094,7 +1180,7 @@ export default function AdminFinanceManager({
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((r) => {
+                {ledgerPage.rows.map((r) => {
                   const meta = CATEGORY_META[r.category] || CATEGORY_META.Miscellaneous;
                   return (
                     <tr key={r.id}>
@@ -1165,6 +1251,7 @@ export default function AdminFinanceManager({
                 })}
               </tbody>
             </table>
+            <AdminTablePagination {...ledgerPage} />
           </div>
         )}
       </div>

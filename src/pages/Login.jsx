@@ -12,6 +12,9 @@ export default function Login() {
 
   const onSubmit = async (e) => {
     e.preventDefault();
+    // Download the dashboard while authentication is in flight, so a successful
+    // sign-in does not need a second serial wait just to load the page code.
+    void import("./Admin.jsx").catch(() => {});
     setBusy(true);
     setStatus({ state: "idle", msg: "" });
     try {

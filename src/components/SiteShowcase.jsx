@@ -5,7 +5,7 @@ import { PATH_DIVISIONS_TOP, PATH_DIVISIONS_BOTTOM } from "../data/sites.js";
  * "FIND YOUR PATH" Showcase Section
  * 5 Core TCT Group Divisions:
  * - Row 1 (Top 3 boxes): TCT Fashion Hub, TCT Traders, TCT Overseas
- * - Row 2 (Bottom 2 boxes): TCT Education, TCT Counsel Solution
+ * - Row 2 (Bottom 2 boxes): TCT Education, TCT Conseil Solution
  */
 function DivisionCard({ item }) {
   return (

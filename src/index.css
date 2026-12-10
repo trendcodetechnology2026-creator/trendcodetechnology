@@ -8397,6 +8397,427 @@ a.journey-card:focus-visible::after {
   border-color: #94a3b8;
 }
 
+.portal-work-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 768px) {
+  .portal-work-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.excel-sheet-table {
+  border-collapse: collapse;
+}
+
+.excel-sheet-table th {
+  background: #eff6ff;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+  font-weight: 800;
+}
+
+.excel-sheet-table td {
+  border: 1px solid #e2e8f0;
+  vertical-align: top;
+}
+
+.excel-sheet-table tbody tr:hover {
+  background: #f8fbff;
+}
+
+.work-report-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  padding: 18px;
+  box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.work-report-card:focus-within {
+  box-shadow: 0 12px 28px -10px rgba(13, 110, 253, 0.18);
+}
+
+.work-report-card.afternoon {
+  border-top: 4px solid #f59e0b;
+  background: linear-gradient(180deg, #fffbeb 0%, #ffffff 72px);
+}
+
+.work-report-card.evening {
+  border-top: 4px solid #3b82f6;
+  background: linear-gradient(180deg, #eff6ff 0%, #ffffff 72px);
+}
+
+.work-report-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.work-report-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.work-report-title strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.25;
+}
+
+.work-report-title small {
+  display: block;
+  font-size: 12px;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.work-report-card textarea.form-control {
+  min-height: 112px;
+  resize: vertical;
+  line-height: 1.55;
+  background: #f8fafc;
+}
+
+.work-report-card textarea.form-control:focus {
+  background: #ffffff;
+}
+
+.work-slot-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.work-slot-icon.afternoon {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+
+.work-slot-icon.evening {
+  background: #dbeafe;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.work-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 100%;
+}
+
+.work-link-chip a {
+  color: inherit;
+  text-decoration: none;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-link-chip a:hover {
+  text-decoration: underline;
+}
+
+.work-link-chip button {
+  background: transparent;
+  border: none;
+  color: #64748b;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.work-link-chip button:hover {
+  color: #dc2626;
+}
+
+/* Shared form & badge utilities for portals and admin tables */
+.form-label {
+  display: inline-block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.form-control {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 13px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: #0f172a;
+  background-color: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.form-control::placeholder {
+  color: #94a3b8;
+}
+
+.form-control:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.form-control-sm {
+  padding: 7px 11px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+.rounded-pill {
+  border-radius: 999px;
+}
+
+.bg-primary-subtle { background-color: #dbeafe; }
+.bg-success-subtle { background-color: #dcfce7; }
+.bg-warning-subtle { background-color: #fef3c7; }
+.bg-danger-subtle { background-color: #fee2e2; }
+.bg-secondary-subtle { background-color: #f1f5f9; }
+
+.text-primary { color: #1d4ed8; }
+.text-success { color: #15803d; }
+.text-warning-emphasis { color: #b45309; }
+.text-danger { color: #dc2626; }
+.text-secondary { color: #475569; }
+.text-muted { color: #64748b; }
+.text-decoration-none { text-decoration: none; }
+.fw-semibold { font-weight: 600; }
+
+.me-1 { margin-right: 4px; }
+.me-2 { margin-right: 8px; }
+.px-2 { padding-left: 8px; padding-right: 8px; }
+.px-3 { padding-left: 12px; padding-right: 12px; }
+.py-1 { padding-top: 4px; padding-bottom: 4px; }
+.py-2 { padding-top: 8px; padding-bottom: 8px; }
+
+/* Premium Employee Dashboard Profile Card */
+.portal-profile-hero {
+  background: linear-gradient(135deg, #ffffff 0%, #f8fbff 60%, #eff6ff 100%);
+  border: 1px solid #dbeafe;
+  border-top: 4px solid #0d6efd;
+  border-radius: 20px;
+  padding: 22px 24px;
+  box-shadow: 0 18px 42px -18px rgba(15, 23, 42, 0.16);
+}
+
+.portal-profile-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.portal-profile-identity {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.portal-avatar-frame {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  border-radius: 22px;
+  padding: 3px;
+  background: linear-gradient(135deg, #0d6efd 0%, #0ea5e9 55%, #f97316 100%);
+  box-shadow: 0 10px 24px -8px rgba(13, 110, 253, 0.45);
+  flex-shrink: 0;
+}
+
+.portal-avatar-img,
+.portal-avatar-fallback {
+  width: 100%;
+  height: 100%;
+  border-radius: 19px;
+  object-fit: cover;
+  background: #ffffff;
+}
+
+.portal-avatar-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 100%);
+  color: #ffffff;
+  font-size: 1.75rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.portal-avatar-status {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #22c55e;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+.portal-empid-pill {
+  display: inline-flex;
+  align-items: center;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  letter-spacing: 0.04em;
+}
+
+.portal-profile-name {
+  margin: 0 0 3px;
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+}
+
+.portal-profile-role {
+  margin: 0;
+  color: #475569;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.portal-profile-clock-box {
+  text-align: right;
+  margin-left: auto;
+}
+
+.portal-live-clock {
+  font-size: 1.45rem;
+  font-weight: 800;
+  color: #0d6efd;
+  font-variant-numeric: tabular-nums;
+}
+
+.portal-live-date {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.portal-profile-details-grid {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px dashed #cbd5e1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 768px) {
+  .portal-profile-details-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .portal-profile-clock-box {
+    text-align: left;
+    margin-left: 0;
+  }
+}
+
+.portal-detail-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.portal-detail-chip i {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.portal-detail-chip div {
+  min-width: 0;
+}
+
+.portal-detail-chip span {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.portal-detail-chip strong {
+  display: block;
+  font-size: 12.8px;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .admin-modal-overlay {
   position: fixed;
   inset: 0;

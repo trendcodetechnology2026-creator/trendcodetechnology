@@ -12,6 +12,7 @@ const QUICK_LINKS = [
   { label: "Internships", to: "/internship" },
   { label: "Tourism", to: "/tourism" },
   { label: "Photo Gallery", to: "/gallery" },
+  { label: "Staff Login", to: "/attendance-login" },
   { label: "Contact Us", to: "/contact" },
 ];
 
@@ -97,7 +98,7 @@ export default function Footer() {
       <div className="footer-bottom">
         <div className="container inner">
           <span>
-            Copyright © 2026 <Link to="/">tctechs.in</Link>. All Rights Reserved.
+            Copyright © 2019 <Link to="/">tctechs.in</Link>. All Rights Reserved.
           </span>
           <span>
             Designed &amp; Engineered by @Trend Code Technology
