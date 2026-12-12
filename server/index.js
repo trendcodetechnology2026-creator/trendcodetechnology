@@ -171,6 +171,32 @@ const uploadGallery = multer({
   },
 });
 
+// Gallery media uploads (photos & videos) — memory storage
+const uploadGalleryMedia = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 }, // 25 MB limit
+  fileFilter: (_req, file, cb) => {
+    const mime = String(file.mimetype || "").toLowerCase();
+    const name = file.originalname || "";
+    const isSvg = mime.includes("svg") || /\.svg$/i.test(name);
+    const isImage =
+      !isSvg &&
+      (mime.startsWith("image/") ||
+        mime.includes("heic") ||
+        mime.includes("heif") ||
+        /\.(jpg|jpeg|png|webp|gif|heic|heif)$/i.test(name));
+    const isVideo =
+      mime.startsWith("video/") ||
+      /\.(mp4|webm|mov|m4v|ogg|ogv)$/i.test(name);
+    cb(
+      isImage || isVideo
+        ? null
+        : new Error("Only image (JPG, PNG, WebP, HEIC, GIF) or video (MP4, WebM, MOV, M4V, OGG) files are allowed."),
+      Boolean(isImage || isVideo)
+    );
+  },
+});
+
 // Simple per-IP rate limiter for public form submission endpoints
 const PUBLIC_RATE_STORE = new Map();
 function rateLimitPublic(maxHits = 25, windowMs = 15 * 60 * 1000) {
@@ -1424,9 +1450,12 @@ app.post(
   "/api/admin/gallery",
   requireAdmin,
   (req, res, next) => {
-    uploadGallery.single("image")(req, res, (err) => {
+    uploadGalleryMedia.fields([
+      { name: "media", maxCount: 1 },
+      { name: "image", maxCount: 1 },
+    ])(req, res, (err) => {
       if (err) {
-        return res.status(400).json({ error: err.message || "Image upload failed." });
+        return res.status(400).json({ error: err.message || "Media upload failed." });
       }
       next();
     });
@@ -1434,47 +1463,94 @@ app.post(
   async (req, res) => {
     try {
       const { title, category, date, description } = req.body || {};
+      const uploadedFile =
+        req.file ||
+        (req.files && ((req.files.media && req.files.media[0]) || (req.files.image && req.files.image[0]))) ||
+        null;
+
+      let mediaType = req.body && req.body.mediaType === "video" ? "video" : "image";
       let imageUrl = req.body && req.body.imageUrl ? String(req.body.imageUrl).trim() : "";
+      let videoUrl = req.body && req.body.videoUrl ? String(req.body.videoUrl).trim() : "";
 
-      if (req.file) {
-        let mime = req.file.mimetype || "image/jpeg";
-        let buf = req.file.buffer;
+      if (uploadedFile) {
+        let mime = String(uploadedFile.mimetype || "").toLowerCase();
+        const origName = uploadedFile.originalname || "";
+        const isVideo =
+          mime.startsWith("video/") ||
+          /\.(mp4|webm|mov|m4v|ogg|ogv)$/i.test(origName);
 
-        // Auto-convert HEIC/HEIF files to high-quality JPEG so they render in all browsers
-        const isHeic =
-          (req.file.originalname && /\.(heic|heif)$/i.test(req.file.originalname)) ||
-          (mime && (mime.includes("heic") || mime.includes("heif")));
+        let buf = uploadedFile.buffer;
 
-        if (isHeic && buf) {
-          try {
-            const heicConvert = (await import("heic-convert")).default;
-            buf = await heicConvert({
-              buffer: buf,
-              format: "JPEG",
-              quality: 0.88,
-            });
-            mime = "image/jpeg";
-          } catch (convErr) {
-            console.warn("[gallery] backend HEIC conversion failed, using original:", convErr.message);
+        if (isVideo) {
+          mediaType = "video";
+          if (!mime || !mime.startsWith("video/")) {
+            if (/\.webm$/i.test(origName)) mime = "video/webm";
+            else if (/\.mov$/i.test(origName)) mime = "video/quicktime";
+            else if (/\.(ogg|ogv)$/i.test(origName)) mime = "video/ogg";
+            else mime = "video/mp4";
           }
-        }
+          videoUrl = `data:${mime};base64,${buf.toString("base64")}`;
+          imageUrl = "";
+        } else {
+          mediaType = "image";
+          if (!mime) mime = "image/jpeg";
 
-        const b64 = buf.toString("base64");
-        imageUrl = `data:${mime};base64,${b64}`;
+          // Auto-convert HEIC/HEIF files to high-quality JPEG so they render in all browsers
+          const isHeic =
+            /\.(heic|heif)$/i.test(origName) ||
+            mime.includes("heic") ||
+            mime.includes("heif");
+
+          if (isHeic && buf) {
+            try {
+              const heicConvert = (await import("heic-convert")).default;
+              buf = await heicConvert({
+                buffer: buf,
+                format: "JPEG",
+                quality: 0.88,
+              });
+              mime = "image/jpeg";
+            } catch (convErr) {
+              console.warn("[gallery] backend HEIC conversion failed, using original:", convErr.message);
+            }
+          }
+
+          imageUrl = `data:${mime};base64,${buf.toString("base64")}`;
+          videoUrl = "";
+        }
+      } else {
+        const rawUrl = videoUrl || imageUrl;
+        const looksLikeVideo =
+          mediaType === "video" ||
+          /^data:video\//i.test(rawUrl) ||
+          /\.(mp4|webm|mov|m4v|ogg|ogv)(\?.*)?$/i.test(rawUrl) ||
+          /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/|vimeo\.com\/)/i.test(rawUrl);
+
+        if (looksLikeVideo && rawUrl) {
+          mediaType = "video";
+          videoUrl = rawUrl;
+          imageUrl = "";
+        } else {
+          mediaType = "image";
+          imageUrl = rawUrl;
+          videoUrl = "";
+        }
       }
 
       if (!title || !String(title).trim()) {
-        return res.status(400).json({ error: "Photo title is required." });
+        return res.status(400).json({ error: "Title is required." });
       }
-      if (!imageUrl) {
-        return res.status(400).json({ error: "Please select an image file or provide an image URL." });
+      if (!imageUrl && !videoUrl) {
+        return res.status(400).json({ error: "Please select an image/video file or provide a media URL." });
       }
 
       const newItem = {
         id: "gal-" + Date.now() + "-" + crypto.randomBytes(3).toString("hex"),
         title: String(title).trim(),
         category: category && String(category).trim() ? String(category).trim() : "General",
+        mediaType,
         imageUrl,
+        ...(videoUrl ? { videoUrl } : {}),
         date: date && String(date).trim() ? String(date).trim() : new Date().toISOString().slice(0, 10),
         description: description ? String(description).trim() : "",
         createdAt: new Date().toISOString(),
@@ -1487,7 +1563,13 @@ app.post(
       res.status(201).json({ ok: true, item: newItem });
     } catch (err) {
       console.error("[gallery] post error:", err);
-      res.status(500).json({ error: "Failed to post photo to gallery." });
+      const msg = String(err && err.message || "");
+      if (/too large|bson|16777216|document/i.test(msg)) {
+        return res.status(413).json({
+          error: "Media file is too large for database storage. Please upload a smaller clip or use a Video URL (MP4 / YouTube / Vimeo).",
+        });
+      }
+      res.status(500).json({ error: "Failed to post item to gallery." });
     }
   }
 );

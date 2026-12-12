@@ -2,6 +2,12 @@ import { useEffect, useState, useMemo, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { PageHero, Reveal, SectionHead } from "../components/Reveal.jsx";
 import { getGallery } from "../api.js";
+import {
+  getGalleryMediaUrl,
+  getVideoEmbedUrl,
+  getVideoThumbnailUrl,
+  isVideoItem,
+} from "../utils/galleryMedia.js";
 
 const DEFAULT_CATEGORIES = ["All", "Office", "Team", "Events", "Workspace", "Celebrations", "Achievements"];
 
@@ -152,53 +158,86 @@ export default function Gallery() {
 
           {!loading && filteredPhotos.length > 0 && (
             <div className="gallery-grid">
-              {filteredPhotos.map((photo, idx) => (
-                <Reveal key={photo.id || idx} delay={(idx % 6) * 60}>
-                  <div
-                    className="gallery-card"
-                    onClick={() => setLightboxIndex(idx)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setLightboxIndex(idx);
-                      }
-                    }}
-                    aria-label={`View photo: ${photo.title}`}
-                  >
-                    <div className="gallery-img-wrap">
-                      <img
-                        src={photo.imageUrl}
-                        alt={photo.title || "TCT Gallery Photo"}
-                        loading="lazy"
-                        className="gallery-img"
-                      />
-                      <div className="gallery-overlay">
-                        <span className="gallery-zoom-btn">
-                          <i className="bi bi-arrows-fullscreen"></i>
-                        </span>
-                      </div>
-                      {photo.category && (
-                        <span className="gallery-badge">{photo.category}</span>
-                      )}
-                    </div>
-                    <div className="gallery-info">
-                      <div className="gallery-meta">
-                        {photo.date && (
-                          <span className="gallery-date">
-                            <i className="bi bi-calendar3"></i> {photo.date}
+              {filteredPhotos.map((photo, idx) => {
+                const isVideo = isVideoItem(photo);
+                const mediaUrl = getGalleryMediaUrl(photo);
+                const ytThumb = isVideo ? getVideoThumbnailUrl(mediaUrl) : null;
+                const embedUrl = isVideo && !ytThumb ? getVideoEmbedUrl(mediaUrl) : null;
+                return (
+                  <Reveal key={photo.id || idx} delay={(idx % 6) * 60}>
+                    <div
+                      className="gallery-card"
+                      onClick={() => setLightboxIndex(idx)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setLightboxIndex(idx);
+                        }
+                      }}
+                      aria-label={`View ${isVideo ? "video" : "photo"}: ${photo.title}`}
+                    >
+                      <div className="gallery-img-wrap">
+                        {isVideo ? (
+                          ytThumb ? (
+                            <img
+                              src={ytThumb}
+                              alt={photo.title || "TCT Gallery Video"}
+                              loading="lazy"
+                              className="gallery-img"
+                            />
+                          ) : embedUrl ? (
+                            <div className="gallery-video-poster">
+                              <i className="bi bi-play-circle-fill"></i>
+                              <span>Video</span>
+                            </div>
+                          ) : (
+                            <video
+                              src={mediaUrl}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="gallery-img"
+                            />
+                          )
+                        ) : (
+                          <img
+                            src={mediaUrl}
+                            alt={photo.title || "TCT Gallery Photo"}
+                            loading="lazy"
+                            className="gallery-img"
+                          />
+                        )}
+                        <div className={`gallery-overlay ${isVideo ? "is-video" : ""}`}>
+                          <span className="gallery-zoom-btn">
+                            <i className={`bi ${isVideo ? "bi-play-fill" : "bi-arrows-fullscreen"}`}></i>
+                          </span>
+                        </div>
+                        {photo.category && (
+                          <span className="gallery-badge">
+                            {isVideo && <i className="bi bi-camera-video-fill me-1"></i>}
+                            {photo.category}
                           </span>
                         )}
                       </div>
-                      <h3 className="gallery-title">{photo.title}</h3>
-                      {photo.description && (
-                        <p className="gallery-desc">{photo.description}</p>
-                      )}
+                      <div className="gallery-info">
+                        <div className="gallery-meta">
+                          {photo.date && (
+                            <span className="gallery-date">
+                              <i className="bi bi-calendar3"></i> {photo.date}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="gallery-title">{photo.title}</h3>
+                        {photo.description && (
+                          <p className="gallery-desc">{photo.description}</p>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </Reveal>
-              ))}
+                  </Reveal>
+                );
+              })}
             </div>
           )}
         </div>
@@ -245,11 +284,37 @@ export default function Gallery() {
 
           <div className="gallery-lightbox-content" onClick={(e) => e.stopPropagation()}>
             <div className="gallery-lightbox-img-wrap">
-              <img
-                src={activePhoto.imageUrl}
-                alt={activePhoto.title}
-                className="gallery-lightbox-img"
-              />
+              {(() => {
+                const isVideo = isVideoItem(activePhoto);
+                const mediaUrl = getGalleryMediaUrl(activePhoto);
+                const embedUrl = isVideo ? getVideoEmbedUrl(mediaUrl) : null;
+                if (isVideo) {
+                  return embedUrl ? (
+                    <iframe
+                      src={embedUrl}
+                      title={activePhoto.title}
+                      className="gallery-lightbox-iframe"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <video
+                      src={mediaUrl}
+                      controls
+                      autoPlay
+                      playsInline
+                      className="gallery-lightbox-img"
+                    />
+                  );
+                }
+                return (
+                  <img
+                    src={mediaUrl}
+                    alt={activePhoto.title}
+                    className="gallery-lightbox-img"
+                  />
+                );
+              })()}
             </div>
             <div className="gallery-lightbox-caption">
               <div className="gallery-lightbox-header">

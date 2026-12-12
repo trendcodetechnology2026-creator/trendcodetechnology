@@ -2,6 +2,12 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { Reveal, SectionHead } from "./Reveal.jsx";
 import { getGallery } from "../api.js";
+import {
+  getGalleryMediaUrl,
+  getVideoEmbedUrl,
+  getVideoThumbnailUrl,
+  isVideoItem,
+} from "../utils/galleryMedia.js";
 
 const DEFAULT_HOME_PHOTOS = [
   {
@@ -164,6 +170,9 @@ export default function HomeGallery() {
         >
           {ribbonItems.map((item, idx) => {
             const originalIndex = idx % photos.length;
+            const isVideo = isVideoItem(item);
+            const mediaUrl = getGalleryMediaUrl(item);
+            const ytThumb = isVideo ? getVideoThumbnailUrl(mediaUrl) : null;
             return (
               <div
                 key={`${item.id || "p"}-${idx}`}
@@ -177,20 +186,43 @@ export default function HomeGallery() {
                     openLightbox(item, originalIndex);
                   }
                 }}
-                aria-label={`View photo: ${item.title}`}
+                aria-label={`View ${isVideo ? "video" : "photo"}: ${item.title}`}
               >
-                <img
-                  src={item.imageUrl}
-                  alt={item.title || "TCT Gallery Photo"}
-                  loading="lazy"
-                />
+                {isVideo ? (
+                  ytThumb ? (
+                    <img
+                      src={ytThumb}
+                      alt={item.title || "TCT Gallery Video"}
+                      loading="lazy"
+                    />
+                  ) : getVideoEmbedUrl(mediaUrl) ? (
+                    <div className="gallery-video-poster">
+                      <i className="bi bi-play-circle-fill"></i>
+                      <span>Video</span>
+                    </div>
+                  ) : (
+                    <video
+                      src={mediaUrl}
+                      muted
+                      playsInline
+                      preload="metadata"
+                    />
+                  )
+                ) : (
+                  <img
+                    src={mediaUrl}
+                    alt={item.title || "TCT Gallery Photo"}
+                    loading="lazy"
+                  />
+                )}
                 <div className="home-gallery-card-overlay">
                   <div className="home-gallery-card-top">
                     <span className="home-gallery-card-badge">
+                      {isVideo && <i className="bi bi-camera-video-fill me-1"></i>}
                       {item.category || "TCT"}
                     </span>
                     <span className="home-gallery-zoom-ic">
-                      <i className="bi bi-arrows-fullscreen"></i>
+                      <i className={`bi ${isVideo ? "bi-play-fill" : "bi-arrows-fullscreen"}`}></i>
                     </span>
                   </div>
                   <div className="home-gallery-card-bot">
@@ -267,11 +299,37 @@ export default function HomeGallery() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="gallery-lightbox-img-wrap">
-              <img
-                src={activePhoto.imageUrl}
-                alt={activePhoto.title}
-                className="gallery-lightbox-img"
-              />
+              {(() => {
+                const isVideo = isVideoItem(activePhoto);
+                const mediaUrl = getGalleryMediaUrl(activePhoto);
+                const embedUrl = isVideo ? getVideoEmbedUrl(mediaUrl) : null;
+                if (isVideo) {
+                  return embedUrl ? (
+                    <iframe
+                      src={embedUrl}
+                      title={activePhoto.title}
+                      className="gallery-lightbox-iframe"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <video
+                      src={mediaUrl}
+                      controls
+                      autoPlay
+                      playsInline
+                      className="gallery-lightbox-img"
+                    />
+                  );
+                }
+                return (
+                  <img
+                    src={mediaUrl}
+                    alt={activePhoto.title}
+                    className="gallery-lightbox-img"
+                  />
+                );
+              })()}
             </div>
             <div className="gallery-lightbox-caption">
               <div className="gallery-lightbox-header">

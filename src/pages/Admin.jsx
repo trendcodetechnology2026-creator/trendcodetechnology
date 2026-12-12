@@ -5,6 +5,13 @@ import useAdminData from "../hooks/useAdminData.js";
 import AdminListControls from "../components/AdminListControls.jsx";
 import { OfficialOfferLetterPaper } from "../components/OfficialOfferLetter.jsx";
 import {
+  getGalleryMediaUrl,
+  getVideoEmbedUrl,
+  getVideoThumbnailUrl,
+  isVideoItem,
+  isVideoUrl,
+} from "../utils/galleryMedia.js";
+import {
   addMonthsToIsoDate,
   buildDefaultProbationContent,
   formatMonthlyCompensationToLpa,
@@ -498,8 +505,9 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
   const [category, setCategory] = useState("Office");
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [description, setDescription] = useState("");
-  const [imageUrl, setImageUrl] = useState("");
+  const [mediaUrl, setMediaUrl] = useState("");
   const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedMediaType, setSelectedMediaType] = useState("image");
   const [preview, setPreview] = useState(null);
   const [convertingHeic, setConvertingHeic] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -516,9 +524,13 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
   const fileInputRef = useRef(null);
 
   const clearSelection = () => {
+    if (preview && preview.startsWith("blob:")) {
+      URL.revokeObjectURL(preview);
+    }
     setSelectedFile(null);
+    setSelectedMediaType("image");
     setPreview(null);
-    setImageUrl("");
+    setMediaUrl("");
     setConvertingHeic(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
@@ -528,17 +540,35 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
     const isHeic =
       (file.name && /\.(heic|heif)$/i.test(file.name)) ||
       (file.type && (file.type.includes("heic") || file.type.includes("heif")));
+    const isVideo =
+      (file.type && file.type.startsWith("video/")) ||
+      (file.name && /\.(mp4|webm|mov|m4v|ogg|ogv)$/i.test(file.name));
+    const isImage =
+      (file.type && file.type.startsWith("image/")) ||
+      isHeic ||
+      (file.name && /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(file.name));
 
-    if (!file.type.startsWith("image/") && !isHeic && file.type !== "") {
-      setErr("Please select a valid image file (JPEG, PNG, WebP, HEIC, GIF, SVG).");
+    if (!isImage && !isVideo && file.type !== "") {
+      setErr("Please select a valid photo (JPG, PNG, WebP, HEIC, GIF) or video (MP4, WebM, MOV, M4V, OGG) file.");
       return;
     }
-    if (file.size > 30 * 1024 * 1024) {
-      setErr("Image file size exceeds 30 MB limit.");
+    if (file.size > 25 * 1024 * 1024) {
+      setErr("File size exceeds 25 MB limit. For larger videos, use 'Use Web Media URL' (MP4 / YouTube / Vimeo).");
       return;
     }
     setErr(null);
 
+    if (isVideo) {
+      if (preview && preview.startsWith("blob:")) {
+        URL.revokeObjectURL(preview);
+      }
+      setSelectedMediaType("video");
+      setSelectedFile(file);
+      setPreview(URL.createObjectURL(file));
+      return;
+    }
+
+    setSelectedMediaType("image");
     let activeFile = file;
 
     // Convert iPhone Apple HEIC format so user gets an instant preview in Chrome/Edge/Firefox
@@ -607,17 +637,17 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
   };
 
   const handleDelete = async (id, photoTitle) => {
-    if (!window.confirm(`Are you sure you want to permanently delete "${photoTitle || "this photo"}" from the gallery?`)) {
+    if (!window.confirm(`Are you sure you want to permanently delete "${photoTitle || "this item"}" from the gallery?`)) {
       return;
     }
     setMsg(null);
     setErr(null);
     try {
       await onDeletePhoto(id);
-      setMsg(`Photo "${photoTitle || id}" deleted successfully from gallery & database.`);
+      setMsg(`"${photoTitle || id}" deleted successfully from gallery & database.`);
       setTimeout(() => setMsg(null), 4000);
     } catch (e) {
-      setErr(e.message || "Failed to delete photo.");
+      setErr(e.message || "Failed to delete item.");
     }
   };
 
@@ -650,53 +680,60 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
     setErr(null);
 
     if (!title.trim()) {
-      setErr("Photo title is required.");
+      setErr("Title is required.");
       return;
     }
 
     if (mode === "file" && !selectedFile) {
-      setErr("Please select or drop an image file to upload.");
+      setErr("Please select or drop a photo or video file to upload.");
       return;
     }
 
-    if (mode === "url" && !imageUrl.trim()) {
-      setErr("Please enter a valid image URL.");
+    if (mode === "url" && !mediaUrl.trim()) {
+      setErr("Please enter a valid photo or video URL.");
       return;
     }
 
     setSubmitting(true);
     try {
       let payload;
+      const isUrlVideo = mode === "url" && isVideoUrl(mediaUrl.trim());
       if (mode === "file" && selectedFile) {
         payload = new FormData();
         payload.append("title", title.trim());
         payload.append("category", category);
         payload.append("date", date);
         payload.append("description", description.trim());
-        payload.append("image", selectedFile);
+        payload.append("mediaType", selectedMediaType);
+        payload.append("media", selectedFile);
       } else {
+        const trimmedUrl = mediaUrl.trim();
         payload = {
           title: title.trim(),
           category,
           date,
           description: description.trim(),
-          imageUrl: imageUrl.trim(),
+          mediaType: isUrlVideo ? "video" : "image",
+          ...(isUrlVideo ? { videoUrl: trimmedUrl } : { imageUrl: trimmedUrl }),
         };
       }
 
       await onAddPhoto(payload);
-      setMsg("Photo successfully published to live gallery!");
+      const postedLabel = (mode === "file" ? selectedMediaType === "video" : isUrlVideo) ? "Video" : "Photo";
+      setMsg(`${postedLabel} successfully published to live gallery!`);
       setTitle("");
       setDescription("");
       clearSelection();
     } catch (error) {
-      setErr(error.message || "Failed to post photo.");
+      setErr(error.message || "Failed to post to gallery.");
     } finally {
       setSubmitting(false);
     }
   };
 
   const filteredPhotos = photos || [];
+  const previewIsVideo = mode === "file" ? selectedMediaType === "video" : isVideoUrl(preview);
+  const previewEmbedUrl = previewIsVideo ? getVideoEmbedUrl(preview) : null;
 
   return (
     <div className="admin-gallery-wrap">
@@ -705,10 +742,10 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
         <div className="admin-gallery-header-row">
           <div>
             <h3>
-              <i className="bi bi-cloud-arrow-up-fill text-primary"></i> Post New Photo to Gallery
+              <i className="bi bi-cloud-arrow-up-fill text-primary"></i> Post Photo or Video to Gallery
             </h3>
             <p>
-              Upload high-resolution corporate photos, workspace memories, team milestones, and event highlights to the website.
+              Upload high-resolution corporate photos, event videos, workspace memories, and team highlights to the website.
             </p>
           </div>
           <Link to="/gallery" target="_blank" className="btn btn-outline btn-sm">
@@ -733,7 +770,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
             <div>
               <div className="admin-field-group">
                 <label className="admin-label">
-                  <i className="bi bi-fonts text-primary"></i> Photo Title *
+                  <i className="bi bi-fonts text-primary"></i> Title *
                 </label>
                 <div className="admin-input-wrap">
                   <i className="bi bi-card-text"></i>
@@ -797,7 +834,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
                   <input
                     type="text"
                     className="admin-input"
-                    placeholder="Brief summary or context about this photo..."
+                    placeholder="Brief summary or context about this photo or video..."
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                   />
@@ -806,7 +843,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
 
               <div className="admin-field-group">
                 <label className="admin-label">
-                  <i className="bi bi-sliders text-primary"></i> Image Source
+                  <i className="bi bi-sliders text-primary"></i> Media Source
                 </label>
                 <div className="admin-mode-pills">
                   <button
@@ -817,7 +854,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
                       clearSelection();
                     }}
                   >
-                    <i className="bi bi-upload"></i> Upload Image File
+                    <i className="bi bi-upload"></i> Upload Photo / Video
                   </button>
                   <button
                     type="button"
@@ -827,7 +864,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
                       clearSelection();
                     }}
                   >
-                    <i className="bi bi-link-45deg"></i> Use Web Image URL
+                    <i className="bi bi-link-45deg"></i> Use Web Media URL
                   </button>
                 </div>
 
@@ -837,10 +874,10 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
                     <input
                       type="url"
                       className="admin-input"
-                      placeholder="https://example.com/photo.jpg"
-                      value={imageUrl}
+                      placeholder="https://example.com/photo.jpg or video.mp4 / YouTube link"
+                      value={mediaUrl}
                       onChange={(e) => {
-                        setImageUrl(e.target.value);
+                        setMediaUrl(e.target.value);
                         setPreview(e.target.value);
                       }}
                     />
@@ -852,7 +889,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
             {/* Right Column: Visual Dropzone / Live Preview */}
             <div>
               <label className="admin-label">
-                <i className="bi bi-image text-primary"></i> Photo Preview &amp; Upload
+                <i className="bi bi-collection-play text-primary"></i> Media Preview &amp; Upload
               </label>
 
               {convertingHeic ? (
@@ -881,20 +918,45 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
               ) : preview ? (
                 <div className="admin-preview-card">
                   <div className="admin-preview-img-wrap">
-                    <img
-                      src={preview}
-                      alt="Upload preview"
-                      className="admin-preview-img"
-                      onError={(e) => {
-                        e.target.style.display = "none";
-                        setErr("Image preview could not be rendered by this browser.");
-                      }}
-                    />
-                    <span className="admin-preview-badge">{category}</span>
+                    {previewIsVideo ? (
+                      previewEmbedUrl ? (
+                        <iframe
+                          src={previewEmbedUrl}
+                          title="Video preview"
+                          className="admin-preview-img"
+                          style={{ border: 0 }}
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                          allowFullScreen
+                        />
+                      ) : (
+                        <video
+                          src={preview}
+                          controls
+                          playsInline
+                          muted
+                          className="admin-preview-img"
+                          onError={() => setErr("Video preview could not be played by this browser.")}
+                        />
+                      )
+                    ) : (
+                      <img
+                        src={preview}
+                        alt="Upload preview"
+                        className="admin-preview-img"
+                        onError={(e) => {
+                          e.target.style.display = "none";
+                          setErr("Image preview could not be rendered by this browser.");
+                        }}
+                      />
+                    )}
+                    <span className="admin-preview-badge">
+                      {previewIsVideo && <i className="bi bi-play-circle-fill me-1"></i>}
+                      {category}
+                    </span>
                   </div>
                   <div className="admin-preview-bar">
                     <span className="admin-preview-filename">
-                      {selectedFile ? selectedFile.name : (imageUrl || "Web Image")}
+                      {selectedFile ? selectedFile.name : (mediaUrl || "Web Media")}
                     </span>
                     <button
                       type="button"
@@ -917,14 +979,14 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
                   <input
                     type="file"
                     ref={fileInputRef}
-                    accept="image/*,.heic,.heif,image/heic,image/heif"
+                    accept="image/*,.heic,.heif,image/heic,image/heif,video/mp4,video/webm,video/quicktime,video/x-m4v,video/ogg,.mp4,.webm,.mov,.m4v,.ogg"
                     onChange={handleFileChange}
                     style={{ display: "none" }}
                   />
                   <div className="admin-dropzone-icon">
                     <i className="bi bi-cloud-arrow-up"></i>
                   </div>
-                  <h4>Drag &amp; drop photo here</h4>
+                  <h4>Drag &amp; drop photo or video here</h4>
                   <p>or click anywhere to browse from your computer</p>
                   <div className="admin-dropzone-tags">
                     <span className="admin-dropzone-tag">JPG</span>
@@ -933,8 +995,10 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
                     <span className="admin-dropzone-tag" style={{ background: "#e0f2fe", color: "#0369a1", fontWeight: 700, borderColor: "#7dd3fc" }}>
                       HEIC / iPhone
                     </span>
-                    <span className="admin-dropzone-tag">GIF</span>
-                    <span className="admin-dropzone-tag">Up to 20MB</span>
+                    <span className="admin-dropzone-tag" style={{ background: "#f3e8ff", color: "#6b21a8", fontWeight: 700, borderColor: "#d8b4fe" }}>
+                      MP4 / WEBM / MOV
+                    </span>
+                    <span className="admin-dropzone-tag">Up to 25MB</span>
                   </div>
                 </div>
               )}
@@ -953,7 +1017,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
                 </>
               ) : (
                 <>
-                  <i className="bi bi-cloud-check-fill"></i> Post Photo to Gallery
+                  <i className="bi bi-cloud-check-fill"></i> Post to Gallery
                 </>
               )}
             </button>
@@ -961,12 +1025,12 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
         </form>
       </div>
 
-      {/* Existing Photos List & Management */}
+      {/* Existing Media List & Management */}
       <div>
         <div className="admin-gallery-toolbar">
           <div>
             <h3 style={{ fontSize: "1.25rem", fontWeight: 700, margin: 0, color: "#0f172a" }}>
-              <i className="bi bi-images me-2 text-primary"></i> Current Gallery Photos ({historyData.entry.total ?? 0})
+              <i className="bi bi-images me-2 text-primary"></i> Current Gallery Media ({historyData.entry.total ?? 0})
             </h3>
           </div>
 
@@ -977,7 +1041,7 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
               <input
                 type="text"
                 className="admin-search-input"
-                placeholder="Search photos by title..."
+                placeholder="Search gallery by title..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -1006,41 +1070,72 @@ function AdminGalleryManager({ photos, onAddPhoto, onDeletePhoto, deletingId, hi
         <AdminListControls data={historyData} search={false} />
         {!filteredPhotos || filteredPhotos.length === 0 ? (
           <div className="admin-empty">
-            <i className="bi bi-images"></i> No photos found. Post a new photo using the form above!
+            <i className="bi bi-images"></i> No media found. Post a new photo or video using the form above!
           </div>
         ) : (
           <div className="admin-photo-grid">
-            {filteredPhotos.map((item) => (
-              <div key={item.id} className="admin-photo-card">
-                <div className="admin-photo-img-wrap">
-                  <img src={item.imageUrl} alt={item.title} className="admin-photo-img" loading="lazy" decoding="async" />
-                  <span className="gallery-badge">{item.category}</span>
-                </div>
-                <div className="admin-photo-body">
-                  <h4 className="admin-photo-title">{item.title}</h4>
-                  {item.description && <p className="admin-photo-desc">{item.description}</p>}
-                  <div className="admin-photo-footer">
-                    <span className="admin-photo-date">
-                      <i className="bi bi-calendar3 me-1"></i> {item.date || "—"}
-                    </span>
-                    <button
-                      className="admin-del-btn"
-                      onClick={() => handleDelete(item.id, item.title)}
-                      disabled={deletingId === item.id}
-                      title="Delete photo"
-                    >
-                      {deletingId === item.id ? (
-                        <span className="spinner-border spinner-border-sm"></span>
+            {filteredPhotos.map((item) => {
+              const itemIsVideo = isVideoItem(item);
+              const src = getGalleryMediaUrl(item);
+              const ytThumb = itemIsVideo ? getVideoThumbnailUrl(src) : null;
+              const embedUrl = itemIsVideo && !ytThumb ? getVideoEmbedUrl(src) : null;
+              return (
+                <div key={item.id} className="admin-photo-card">
+                  <div className="admin-photo-img-wrap">
+                    {itemIsVideo ? (
+                      ytThumb ? (
+                        <img src={ytThumb} alt={item.title} className="admin-photo-img" loading="lazy" decoding="async" />
+                      ) : embedUrl ? (
+                        <iframe
+                          src={embedUrl}
+                          title={item.title}
+                          className="admin-photo-img"
+                          style={{ border: 0 }}
+                          loading="lazy"
+                        />
                       ) : (
-                        <>
-                          <i className="bi bi-trash3"></i> Delete
-                        </>
-                      )}
-                    </button>
+                        <video
+                          src={src}
+                          className="admin-photo-img"
+                          muted
+                          playsInline
+                          preload="metadata"
+                        />
+                      )
+                    ) : (
+                      <img src={src} alt={item.title} className="admin-photo-img" loading="lazy" decoding="async" />
+                    )}
+                    <span className="gallery-badge">
+                      {itemIsVideo && <i className="bi bi-play-circle-fill me-1"></i>}
+                      {item.category}
+                    </span>
+                  </div>
+                  <div className="admin-photo-body">
+                    <h4 className="admin-photo-title">{item.title}</h4>
+                    {item.description && <p className="admin-photo-desc">{item.description}</p>}
+                    <div className="admin-photo-footer">
+                      <span className="admin-photo-date">
+                        <i className="bi bi-calendar3 me-1"></i> {item.date || "—"}
+                      </span>
+                      <button
+                        className="admin-del-btn"
+                        onClick={() => handleDelete(item.id, item.title)}
+                        disabled={deletingId === item.id}
+                        title={`Delete ${itemIsVideo ? "video" : "photo"}`}
+                      >
+                        {deletingId === item.id ? (
+                          <span className="spinner-border spinner-border-sm"></span>
+                        ) : (
+                          <>
+                            <i className="bi bi-trash3"></i> Delete
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
