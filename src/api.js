@@ -215,6 +215,15 @@ export const deleteOffer = (id) =>
     body: JSON.stringify({ id }),
   });
 
+export const getOfferByAcceptToken = (token) =>
+  request(`/api/offers/accept/${encodeURIComponent(token)}`);
+
+export const postAcceptOffer = (token, data) =>
+  request(`/api/offers/accept/${encodeURIComponent(token)}`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+
 // ---------- Advertisement & Popup APIs ----------
 export const getAds = (params = {}) => {
   const q = new URLSearchParams();

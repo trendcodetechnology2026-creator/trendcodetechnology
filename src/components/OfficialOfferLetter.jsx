@@ -1,10 +1,12 @@
 import React, { useId, useRef } from "react";
 import {
+  buildDefaultJobTerms,
   buildDefaultProbationContent,
   formatMonthlyCompensationToLpa,
   formatMonthsLabel,
   normalizeOfferType,
   parseMonthsValue,
+  parseOfferTermsLines,
 } from "../../shared/offer.js";
 
 export function OfficialOfferLetterPaper({
@@ -21,6 +23,9 @@ export function OfficialOfferLetterPaper({
   probationEndDate = "",
   probationContent = "",
   compensation = "",
+  termsContent = "",
+  accepted = false,
+  acceptedAt = "",
   isOngoing = true,
   field = "your domain",
   showWatermark = true,
@@ -54,6 +59,13 @@ export function OfficialOfferLetterPaper({
   const cleanField = String(field || "your domain")
     .replace(/\s*tasks?$/i, "")
     .trim();
+  const resolvedTermsLines =
+    kind === "work"
+      ? parseOfferTermsLines(String(termsContent || "").trim() || buildDefaultJobTerms({ compensation }))
+      : [];
+  const acceptedDateLabel = acceptedAt
+    ? new Date(acceptedAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
+    : "";
 
   return (
     <div
@@ -93,6 +105,47 @@ export function OfficialOfferLetterPaper({
             alt=""
             style={{ width: 290, height: 290, objectFit: "contain", filter: "grayscale(25%)" }}
           />
+        </div>
+      )}
+
+      {/* Large Prominent Center "ACCEPTED" Watermark Stamp */}
+      {accepted && (
+        <div
+          style={{
+            position: "absolute",
+            top: "50%",
+            left: "50%",
+            transform: "translate(-50%, -50%) rotate(-18deg)",
+            fontSize: "clamp(2.8rem, 8.5vw, 4.8rem)",
+            fontWeight: 900,
+            letterSpacing: "clamp(6px, 2vw, 14px)",
+            color: "rgba(22, 163, 74, 0.24)",
+            textTransform: "uppercase",
+            border: "5px solid rgba(22, 163, 74, 0.34)",
+            padding: "10px 32px",
+            borderRadius: "16px",
+            pointerEvents: "none",
+            zIndex: 4,
+            userSelect: "none",
+            whiteSpace: "nowrap",
+            textAlign: "center",
+            boxShadow: "0 0 32px rgba(22, 163, 74, 0.08)",
+            background: "rgba(220, 252, 231, 0.14)",
+          }}
+        >
+          ACCEPTED
+          {acceptedDateLabel && (
+            <div
+              style={{
+                fontSize: "0.95rem",
+                letterSpacing: "2px",
+                marginTop: 2,
+                color: "rgba(21, 128, 61, 0.55)",
+              }}
+            >
+              {acceptedDateLabel}
+            </div>
+          )}
         </div>
       )}
 
@@ -331,6 +384,48 @@ export function OfficialOfferLetterPaper({
                 >
                   {resolvedProbationText}
                 </p>
+              </div>
+            )}
+
+            {/* Work Offer Terms & Conditions */}
+            {resolvedTermsLines.length > 0 && (
+              <div
+                style={{
+                  background: "#fffbeb",
+                  borderLeft: "3.5px solid #d97706",
+                  borderRadius: "6px",
+                  padding: "12px 14px",
+                  marginBottom: 16,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 800,
+                    color: "#0f172a",
+                    marginBottom: 6,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.4px",
+                  }}
+                >
+                  Terms &amp; Conditions
+                </div>
+                <div style={{ display: "grid", gap: 6 }}>
+                  {resolvedTermsLines.map((line, i) => (
+                    <p
+                      key={i}
+                      style={{
+                        fontSize: "clamp(12px, 1.6vw, 13.3px)",
+                        lineHeight: 1.65,
+                        color: "#334155",
+                        textAlign: "justify",
+                        margin: 0,
+                      }}
+                    >
+                      {line}
+                    </p>
+                  ))}
+                </div>
               </div>
             )}
 

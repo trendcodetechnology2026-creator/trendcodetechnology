@@ -84,3 +84,23 @@ export function buildDefaultProbationContent({
     `Upon successful completion of probation, your employment will be confirmed as permanent.`
   );
 }
+
+export function buildDefaultJobTerms({ compensation = "" } = {}) {
+  const salaryText = formatMonthlyCompensationToLpa(compensation);
+  const salaryLine = salaryText
+    ? `1. Fixed Compensation: Your fixed salary/compensation package is ${salaryText}, subject to applicable statutory deductions and company payroll policies.`
+    : `1. Fixed Compensation: Your fixed salary/compensation package will be as stated in this Offer Letter, subject to applicable statutory deductions and company payroll policies.`;
+
+  return [
+    salaryLine,
+    `2. Notice Period & Salary Hold Policy: Before relieving/resigning from Trend Code Technology, you must formally inform the company at least 1 month (30 days) in advance in writing. That 1-month notice period salary will be frozen/held and released only upon successful completion of the notice period, proper handover, and formal relieving clearance.`,
+    `3. Original Certificate Submission: Upon accepting this Job Offer Letter, you must submit your original educational and/or experience certificates to the company on or before joining for official verification and record.`,
+  ].join("\n");
+}
+
+export function parseOfferTermsLines(termsText) {
+  return String(termsText || "")
+    .split(/\r?\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}

@@ -13,6 +13,7 @@ import {
 } from "../utils/galleryMedia.js";
 import {
   addMonthsToIsoDate,
+  buildDefaultJobTerms,
   buildDefaultProbationContent,
   formatMonthlyCompensationToLpa,
   formatMonthsLabel,
@@ -1234,6 +1235,8 @@ function AdminOfferSender({
     });
   });
   const [compensation, setCompensation] = useState("");
+  const [termsCustom, setTermsCustom] = useState(false);
+  const [termsContent, setTermsContent] = useState(() => buildDefaultJobTerms({ compensation: "" }));
 
   const [submitting, setSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState("");
@@ -1368,6 +1371,7 @@ function AdminOfferSender({
         probationEndDate: probEndIso,
         probationContent: probationContent.trim(),
         compensation: offerType === "work" ? formatMonthlyCompensationToLpa(compensation) : "",
+        termsContent: offerType === "work" ? termsContent.trim() : "",
       });
 
       setSuccessMsg(res?.message || `Offer letter successfully emailed to ${candidateEmail}!`);
@@ -1403,7 +1407,15 @@ function AdminOfferSender({
       setProbationCustom(false);
       syncProbationContent(pMonths, startDate, nextType);
     }
-    setCompensation(nextType === "work" ? item.compensation || "" : "");
+    const comp = nextType === "work" ? item.compensation || "" : "";
+    setCompensation(comp);
+    if (nextType === "work" && item.termsContent) {
+      setTermsCustom(true);
+      setTermsContent(item.termsContent);
+    } else {
+      setTermsCustom(false);
+      setTermsContent(buildDefaultJobTerms({ compensation: comp }));
+    }
     window.scrollTo({ top: 200, behavior: "smooth" });
   };
 
@@ -1727,7 +1739,13 @@ function AdminOfferSender({
                       className="form-control"
                       placeholder="e.g. 12000 or 25000"
                       value={compensation}
-                      onChange={(e) => setCompensation(e.target.value)}
+                      onChange={(e) => {
+                        const nextComp = e.target.value;
+                        setCompensation(nextComp);
+                        if (!termsCustom) {
+                          setTermsContent(buildDefaultJobTerms({ compensation: nextComp }));
+                        }
+                      }}
                     />
                     {compensation.trim() ? (
                       <small className="text-primary fw-semibold" style={{ fontSize: "11.5px", display: "block", marginTop: 4 }}>
@@ -1833,6 +1851,41 @@ function AdminOfferSender({
               )}
             </div>
 
+            {/* Section 5: Job Offer Terms & Conditions (Work Offer only) */}
+            {offerType === "work" && (
+              <div className="offer-form-section">
+                <div className="offer-section-head">
+                  <div className="offer-section-title">
+                    <span className="offer-step-num">5</span> Terms &amp; Conditions (Job Offer)
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    style={{ padding: "3px 10px", fontSize: "11.5px" }}
+                    onClick={() => {
+                      setTermsCustom(false);
+                      setTermsContent(buildDefaultJobTerms({ compensation }));
+                    }}
+                  >
+                    <i className="bi bi-arrow-counterclockwise me-1"></i> Reset Default
+                  </button>
+                </div>
+                <textarea
+                  className="form-control"
+                  rows={6}
+                  value={termsContent}
+                  onChange={(e) => {
+                    setTermsCustom(true);
+                    setTermsContent(e.target.value);
+                  }}
+                  placeholder="Enter Job Offer Terms & Conditions (1 line per clause)..."
+                />
+                <small className="text-muted" style={{ fontSize: "11.5px", display: "block", marginTop: 6 }}>
+                  Includes fixed salary, 1-month prior relieving notice &amp; salary hold until relieving, and original certificate submission upon acceptance. Candidates receive an Accept Offer button in their email.
+                </small>
+              </div>
+            )}
+
             <div style={{ display: "flex", gap: 12, marginTop: 4 }}>
               <button
                 type="submit"
@@ -1918,6 +1971,7 @@ function AdminOfferSender({
               probationEndDate={displayProbationEnd}
               probationContent={probationContent}
               compensation={offerType === "work" ? compensation : ""}
+              termsContent={offerType === "work" ? termsContent : ""}
               date={new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}
               isOngoing={true}
               style={{
@@ -2056,12 +2110,25 @@ function AdminOfferSender({
                         </code>
                       </td>
                       <td>
-                        <span className="badge bg-success-subtle text-success fw-bold px-2 py-1 rounded-pill">
-                          <i className="bi bi-check2-circle me-1"></i> {o.status || "Sent"}
-                        </span>
+                        {String(o.status || "").toLowerCase() === "accepted" ? (
+                          <div>
+                            <span className="badge bg-success-subtle text-success fw-bold px-2 py-1 rounded-pill">
+                              <i className="bi bi-patch-check-fill me-1"></i> Accepted
+                            </span>
+                            {o.acceptedAt && (
+                              <div className="admin-note" style={{ marginTop: 3, fontSize: "11px" }}>
+                                {fmtDate(o.acceptedAt)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="badge bg-warning-subtle text-warning-emphasis fw-bold px-2 py-1 rounded-pill">
+                            <i className="bi bi-hourglass-split me-1"></i> {o.status || "Pending"}
+                          </span>
+                        )}
                       </td>
                       <td>
-                        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                           <button
                             type="button"
                             className="btn btn-outline btn-sm"
@@ -2071,6 +2138,21 @@ function AdminOfferSender({
                           >
                             <i className="bi bi-eye"></i> View
                           </button>
+                          {o.acceptToken && (
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              style={{ padding: "4px 8px", fontSize: "12px" }}
+                              onClick={() => {
+                                const url = `${window.location.origin}/offer-accept/${o.acceptToken}`;
+                                navigator.clipboard?.writeText(url);
+                                setSuccessMsg(`Copied Offer Acceptance Link for ${o.candidateName}!`);
+                              }}
+                              title="Copy Candidate Accept Link"
+                            >
+                              <i className="bi bi-link-45deg"></i> Accept Link
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn btn-outline btn-sm"
@@ -2134,6 +2216,9 @@ function AdminOfferSender({
                 probationEndDate={viewModalOffer.probationEndDate}
                 probationContent={viewModalOffer.probationContent}
                 compensation={viewModalOffer.compensation}
+                termsContent={viewModalOffer.termsContent || ""}
+                accepted={String(viewModalOffer.status || "").toLowerCase() === "accepted"}
+                acceptedAt={viewModalOffer.acceptedAt || ""}
                 date={fmtDate(viewModalOffer.createdAt)}
                 isOngoing={true}
                 style={{

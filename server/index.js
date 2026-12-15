@@ -11,11 +11,13 @@ import bcrypt from "bcryptjs";
 import { DEFAULT_PUBLIC_SITE_URL, normalizeSiteUrl } from "../shared/site.js";
 import {
   addMonthsToIsoDate,
+  buildDefaultJobTerms,
   buildDefaultProbationContent,
   formatMonthlyCompensationToLpa,
   formatMonthsLabel,
   normalizeOfferType,
   parseMonthsValue,
+  parseOfferTermsLines,
 } from "../shared/offer.js";
 import { sendWhatsApp, whatsappMode } from "./whatsapp.js";
 import { parseAdminListQuery, paginateArray, buildListPagePipeline, pageEnvelope } from "./admin-pagination.js";
@@ -826,6 +828,8 @@ async function sendOfferLetterEmail({
   probationEndDate = "",
   probationContent = "",
   compensation = "",
+  termsContent = "",
+  acceptUrl = "",
   refId,
 }) {
   if (!mailer) {
@@ -1130,13 +1134,166 @@ async function sendOfferLetterEmail({
       ? `Official Offer Letter — ${candidateName} | Trend Code Technology`
       : `Official Internship Offer & Confirmation — ${candidateName} | Trend Code Technology`;
 
+  const resolvedTermsLines =
+    kind === "work"
+      ? parseOfferTermsLines(String(termsContent || "").trim() || buildDefaultJobTerms({ compensation }))
+      : [];
+
+  const issueDateDisplay = new Date().toLocaleDateString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+
+  const workLogoSrc = hasLogo ? "cid:tctlogo" : `${PUBLIC_SITE_URL}/tct-logo.png`;
+  const workHtml =
+    kind === "work"
+      ? `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtml(pageTitle)}</title>
+</head>
+<body style="margin: 0; padding: 24px 12px; background-color: #f1f5f9; font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; color: #1e293b;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 720px; margin: 0 auto; background-color: #ffffff; border-radius: 14px; overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,0.10); border: 1px solid #cbd5e1;">
+    <!-- Official Letterhead Header (matches Admin Side Preview) -->
+    <tr>
+      <td style="padding: 28px 34px 18px;">
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            <td valign="top" style="width: 56%;">
+              <table cellpadding="0" cellspacing="0">
+                <tr>
+                  <td valign="middle" style="padding-right: 12px;">
+                    <img src="${workLogoSrc}" alt="Trend Code Technology" style="height: 52px; width: auto; display: block;" />
+                  </td>
+                  <td valign="middle">
+                    <div style="font-size: 18px; font-weight: 900; letter-spacing: 0.4px; color: #1e293b; text-transform: uppercase; line-height: 1.15;">TREND CODE TECHNOLOGY</div>
+                    <div style="font-size: 10.5px; font-weight: 700; color: #0284c7; letter-spacing: 1.4px; text-transform: uppercase; margin-top: 3px;">WE BUILD YOUR FUTURE</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+            <td valign="top" align="right" style="width: 44%; font-size: 11px; line-height: 1.5; color: #475569;">
+              <strong style="color: #0f172a; font-size: 11.5px;">TREND CODE TECHNOLOGY</strong><br>
+              No: 91A, Ponnusamy Gounder Street,<br>
+              Sanganoor Main Road, Rathinapuri,<br>
+              Ganapathy, Coimbatore - 641006.<br>
+              info@tctechs.in &middot; +91 9384847922
+            </td>
+          </tr>
+        </table>
+        <div style="height: 3px; background: linear-gradient(90deg, #0ea5e9 0%, #f97316 100%); border-radius: 999px; margin-top: 16px;"></div>
+      </td>
+    </tr>
+
+    <!-- Letter Title + Date -->
+    <tr>
+      <td background="${watermarkSrc}" style="padding: 8px 36px 28px; background-color: #ffffff; background-image: url('${watermarkSrc}'); background-repeat: no-repeat; background-position: center center; background-size: 290px auto;">
+        <div style="text-align: center; margin: 6px 0 8px;">
+          <span style="font-size: 22px; font-weight: 900; letter-spacing: 2px; color: #0f172a; text-transform: uppercase; border-bottom: 2.5px solid #0f172a; padding-bottom: 3px;">OFFER LETTER</span>
+        </div>
+        <div style="text-align: right; font-size: 13px; font-weight: 600; color: #334155; text-decoration: underline; margin-bottom: 20px;">
+          ${escapeHtml(issueDateDisplay)}
+        </div>
+
+        <p style="font-size: 15px; font-weight: 700; color: #0f172a; margin: 0 0 16px;">
+          Dear ${escapeHtml(salutation)} ${escapeHtml(candidateName)},
+        </p>
+
+        <p style="font-size: 14.5px; line-height: 1.8; color: #334155; text-align: justify; margin: 0 0 14px;">
+          &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;We are pleased to offer you the full-time position of &ldquo;<strong style="text-decoration: underline; color: #0f172a;">${escapeHtml(role.toUpperCase())}</strong>&rdquo; in the <strong style="color: #0f172a;">${escapeHtml(field)}</strong> team at &ldquo;<strong style="color: #0f172a;">TREND CODE TECHNOLOGY</strong>&rdquo;. Your date of joining will be <strong style="text-decoration: underline; color: #0f172a;">${escapeHtml(startDate)}</strong>.${
+            formattedCompensation
+              ? ` Your compensation package will be <strong style="color: #0f172a;">${escapeHtml(formattedCompensation)}</strong>.`
+              : ""
+          }
+        </p>
+
+        <p style="font-size: 14.5px; line-height: 1.8; color: #334155; text-align: justify; margin: 0 0 16px;">
+          In this capacity, you are expected to contribute to <strong>${escapeHtml(field)}</strong> deliverables, collaborate with cross-functional teams, maintain high code and quality standards, and fulfill project responsibilities assigned by your reporting manager.
+        </p>
+
+        ${
+          resolvedProbationText
+            ? `<div style="background: #f8fafc; border-left: 4px solid #0284c7; border-radius: 6px; padding: 12px 16px; margin: 0 0 16px;">
+                <div style="font-size: 12.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 4px;">
+                  Probation Period (${escapeHtml(probationLabel)})
+                </div>
+                <p style="font-size: 13.5px; line-height: 1.7; color: #334155; text-align: justify; margin: 0;">
+                  ${escapeHtml(resolvedProbationText)}
+                </p>
+              </div>`
+            : ""
+        }
+
+        ${
+          resolvedTermsLines.length
+            ? `<div style="background: #fffbeb; border-left: 4px solid #d97706; border-radius: 6px; padding: 12px 16px; margin: 0 0 18px;">
+                <div style="font-size: 12.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 6px;">
+                  Terms &amp; Conditions
+                </div>
+                ${resolvedTermsLines
+                  .map(
+                    (line) =>
+                      `<p style="font-size: 13.3px; line-height: 1.65; color: #334155; text-align: justify; margin: 0 0 6px;">${escapeHtml(line)}</p>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+
+        <p style="font-size: 14.5px; line-height: 1.8; color: #334155; text-align: justify; margin: 0 0 22px;">
+          We are delighted to welcome you to TREND CODE TECHNOLOGY and look forward to a mutually rewarding and successful association. Kindly review the terms above and confirm your acceptance of this offer.
+        </p>
+
+        ${
+          acceptUrl
+            ? `<div style="text-align: center; margin: 22px 0 26px; padding: 18px; background: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 12px;">
+                <div style="font-size: 13px; font-weight: 700; color: #166534; margin-bottom: 12px;">
+                  Please click below to review &amp; officially accept this Job Offer Letter:
+                </div>
+                <a href="${escapeHtml(acceptUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: linear-gradient(135deg, #16a34a 0%, #059669 100%); color: #ffffff; font-size: 15px; font-weight: 800; text-decoration: none; padding: 13px 28px; border-radius: 10px; box-shadow: 0 6px 18px rgba(22, 163, 74, 0.25);">
+                  Accept Job Offer Letter &rarr;
+                </a>
+              </div>`
+            : ""
+        }
+
+        <!-- Sign-off -->
+        <table width="100%" cellpadding="0" cellspacing="0" style="border-top: 1px solid #e2e8f0; padding-top: 18px; margin-top: 8px;">
+          <tr>
+            <td valign="bottom">
+              <div style="font-size: 13.5px; color: #475569; margin-bottom: 4px;">Sincerely,</div>
+              <div style="font-size: 15px; font-weight: 800; color: #0f172a;">TREND CODE TECHNOLOGY</div>
+              <div style="font-size: 12.5px; font-weight: 600; color: #0284c7;">HR &amp; Talent Operations</div>
+            </td>
+            <td align="right" valign="bottom" style="font-size: 11.5px; color: #64748b; font-family: monospace;">
+              Ref: ${escapeHtml(refId)}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+
+    <!-- Bottom Accent Strip -->
+    <tr>
+      <td style="background: linear-gradient(90deg, #0ea5e9 0%, #0284c7 60%, #f97316 100%); padding: 12px 24px; text-align: center; color: #ffffff; font-size: 11.5px; font-weight: 600;">
+        https://tctechs.in &middot; +91 93848 47922 &middot; Coimbatore, Tamil Nadu
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`
+      : html;
+
   await mailer.sendMail({
     from: `"Trend Code Technology" <${SMTP_USER}>`,
     to: candidateEmail,
     bcc: NOTIFY_EMAIL,
     subject,
-    text,
-    html,
+    text: acceptUrl ? `${text}\n\nAccept your offer letter online: ${acceptUrl}` : text,
+    html: workHtml,
     attachments,
   });
 
@@ -2263,6 +2420,7 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
     probationEndDate = "",
     probationContent = "",
     compensation = "",
+    termsContent = "",
   } = req.body || {};
 
   const kind = normalizeOfferType(offerType);
@@ -2308,9 +2466,20 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
     });
   const cleanCompensation =
     kind === "work" ? formatMonthlyCompensationToLpa(String(compensation || "").trim().slice(0, 120)) : "";
+  const cleanTermsContent =
+    kind === "work"
+      ? String(termsContent || "").trim().slice(0, 4000) ||
+        buildDefaultJobTerms({ compensation: cleanCompensation })
+      : "";
 
   const prefix = kind === "work" ? "EMP" : "INT";
   const refId = `TCT/${prefix}/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`;
+  const acceptToken = crypto.randomBytes(18).toString("hex");
+  const reqOrigin =
+    String(req.headers.origin || "").trim() ||
+    (req.get("host") ? `${req.protocol}://${req.get("host")}` : "") ||
+    PUBLIC_SITE_URL;
+  const acceptUrl = `${reqOrigin.replace(/\/+$/, "")}/offer-accept/${acceptToken}`;
 
   try {
     await sendOfferLetterEmail({
@@ -2327,6 +2496,8 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
       probationEndDate: fProbationEnd,
       probationContent: cleanProbationContent,
       compensation: cleanCompensation,
+      termsContent: cleanTermsContent,
+      acceptUrl,
       refId,
     });
   } catch (err) {
@@ -2338,6 +2509,8 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
     id: Date.now().toString(),
     offerType: kind,
     refId,
+    acceptToken,
+    acceptUrl,
     candidateName: cleanName,
     candidateEmail: cleanEmail,
     salutation: cleanSalutation,
@@ -2350,7 +2523,9 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
     probationEndDate: fProbationEnd,
     probationContent: cleanProbationContent,
     compensation: cleanCompensation,
-    status: "Sent",
+    termsContent: cleanTermsContent,
+    status: "Pending",
+    acceptedAt: "",
     sentBy: req.adminSession?.user || "admin",
     createdAt: new Date().toISOString(),
   };
@@ -2361,6 +2536,82 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
     ok: true,
     message: `${kind === "work" ? "Work" : "Internship"} offer letter successfully sent to ${cleanEmail}!`,
     offer: record,
+  });
+});
+
+app.get("/api/offers/accept/:token", async (req, res) => {
+  const token = String(req.params.token || "").trim();
+  if (!token) return res.status(400).json({ error: "Offer token is required." });
+
+  const list = await readList(FILES.offers);
+  const found = list.find((o) => String(o.acceptToken || "").trim() === token);
+  if (!found) {
+    return res.status(404).json({ error: "Offer letter not found or link has expired." });
+  }
+
+  res.json({
+    ok: true,
+    offer: {
+      id: found.id,
+      refId: found.refId,
+      offerType: found.offerType || "work",
+      candidateName: found.candidateName,
+      salutation: found.salutation || "Mr./Ms.",
+      role: found.role,
+      field: found.field,
+      startDate: found.startDate,
+      endDate: found.endDate || "",
+      durationMonths: found.durationMonths || null,
+      probationMonths: found.probationMonths || 0,
+      probationEndDate: found.probationEndDate || "",
+      probationContent: found.probationContent || "",
+      compensation: found.compensation || "",
+      termsContent: found.termsContent || "",
+      status: found.status || "Pending",
+      acceptedAt: found.acceptedAt || "",
+      createdAt: found.createdAt,
+    },
+  });
+});
+
+app.post("/api/offers/accept/:token", async (req, res) => {
+  const token = String(req.params.token || "").trim();
+  if (!token) return res.status(400).json({ error: "Offer token is required." });
+  if (!req.body?.agreed) {
+    return res.status(400).json({ error: "Please confirm that you agree to the Offer Letter Terms & Conditions." });
+  }
+
+  const list = await readList(FILES.offers);
+  const idx = list.findIndex((o) => String(o.acceptToken || "").trim() === token);
+  if (idx === -1) {
+    return res.status(404).json({ error: "Offer letter not found or link has expired." });
+  }
+
+  const current = list[idx];
+  if (String(current.status || "").toLowerCase() === "accepted") {
+    return res.json({
+      ok: true,
+      alreadyAccepted: true,
+      message: "You have already accepted this Offer Letter.",
+      status: "Accepted",
+      acceptedAt: current.acceptedAt,
+    });
+  }
+
+  const now = new Date().toISOString();
+  list[idx] = {
+    ...current,
+    status: "Accepted",
+    acceptedAt: now,
+    acceptedIp: getClientIp(req),
+  };
+  await writeList(FILES.offers, list);
+
+  res.json({
+    ok: true,
+    message: "Congratulations! Offer Letter accepted successfully.",
+    status: "Accepted",
+    acceptedAt: now,
   });
 });
 

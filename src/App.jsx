@@ -23,6 +23,7 @@ const Gallery = lazy(() => import("./pages/Gallery.jsx"));
 const SisterSite = lazy(() => import("./pages/SisterSite.jsx"));
 const Login = lazy(() => import("./pages/Login.jsx"));
 const AttendancePortal = lazy(() => import("./pages/AttendancePortal.jsx"));
+const OfferAccept = lazy(() => import("./pages/OfferAccept.jsx"));
 const Admin = lazy(() => import("./pages/Admin.jsx"));
 const NotFound = lazy(() => import("./pages/NotFound.jsx"));
 const WhatsAppFloat = lazy(() => import("./components/WhatsAppFloat.jsx"));
@@ -99,6 +100,7 @@ export default function App() {
             <Route path="/login" element={<Login />} />
             <Route path="/attendance-login" element={<AttendancePortal />} />
             <Route path="/attendance" element={<AttendancePortal />} />
+            <Route path="/offer-accept/:token" element={<OfferAccept />} />
             <Route path="/admin" element={<Admin />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
