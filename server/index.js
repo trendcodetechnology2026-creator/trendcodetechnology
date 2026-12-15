@@ -83,6 +83,7 @@ const FILES = {
   expenses: path.join(DATA_DIR, "expenses.json"),
   team: path.join(DATA_DIR, "team.json"),
   attendance: path.join(DATA_DIR, "attendance.json"),
+  attendanceMeta: path.join(DATA_DIR, "attendance-meta.json"),
   workReports: path.join(DATA_DIR, "work-reports.json"),
   memberSessions: path.join(DATA_DIR, "member-sessions.json"),
   financeConfig: path.join(DATA_DIR, "finance-config.json"),
@@ -3475,12 +3476,116 @@ function getLocalDateAndTimeIST() {
   };
 }
 
+async function sendTodayAbsenteesEmail({ date, members, records }) {
+  if (!mailer) return { sent: false, reason: "SMTP mailer is not configured." };
+  const dayRecMap = new Map();
+  (records || []).forEach((r) => {
+    if (r.date === date) dayRecMap.set(r.memberId, r);
+  });
+
+  const officialLeave = [];
+  const unofficialLeave = [];
+  const permissionList = [];
+
+  for (const m of members || []) {
+    if (m.active === false) continue;
+    const rec = dayRecMap.get(m.id);
+    if (!rec) continue;
+    if (rec.status === "leave" || rec.status === "half-day") {
+      officialLeave.push({ member: m, rec });
+    } else if (rec.status === "unofficial-leave" || rec.status === "absent") {
+      unofficialLeave.push({ member: m, rec });
+    } else if (rec.permissionStatus === "asked" || rec.permissionStatus === "accepted") {
+      permissionList.push({ member: m, rec });
+    }
+  }
+
+  const renderRows = (items, emptyText, tagFn) => {
+    if (!items.length) {
+      return `<tr><td colspan="4" style="padding:10px;color:#64748b;font-size:13px;">${escapeHtml(emptyText)}</td></tr>`;
+    }
+    return items
+      .map(
+        ({ member, rec }) => `
+        <tr>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#0f172a;">${escapeHtml(member.name)}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:12px;">${escapeHtml(member.employeeId || "—")}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:12.5px;color:#475569;">${escapeHtml(member.role || member.type || "—")}</td>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:12.5px;">${tagFn(rec)}</td>
+        </tr>`
+      )
+      .join("");
+  };
+
+  const html = `
+  <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;">
+    <div style="background:linear-gradient(135deg,#0f172a 0%,#1d4ed8 100%);padding:20px 24px;color:#ffffff;">
+      <h2 style="margin:0;font-size:18px;">Today Attendance &amp; Absentees Report &mdash; ${escapeHtml(date)}</h2>
+      <p style="margin:4px 0 0;font-size:12.5px;color:#dbeafe;">12:00 PM Cutoff Summary (Official Leave vs Unofficial Leave vs Delay Permission)</p>
+    </div>
+    <div style="padding:20px 24px;">
+      <h3 style="margin:0 0 8px;font-size:14px;color:#0f172a;">1. Official Leave (${officialLeave.length})</h3>
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:18px;border:1px solid #e2e8f0;">
+        <thead><tr style="background:#f8fafc;text-align:left;font-size:11.5px;color:#475569;"><th style="padding:8px 10px;">Name</th><th style="padding:8px 10px;">Emp ID</th><th style="padding:8px 10px;">Role</th><th style="padding:8px 10px;">Details</th></tr></thead>
+        <tbody>${renderRows(officialLeave, "No official leave today.", (r) => `<span style="color:#0284c7;font-weight:700;">${r.status === "half-day" ? "Half Day" : "Official Leave"}</span>${r.note ? ` · ${escapeHtml(r.note)}` : ""}`)}</tbody>
+      </table>
+
+      <h3 style="margin:0 0 8px;font-size:14px;color:#dc2626;">2. Unofficial Leave — Not Logged In by 12:00 PM (${unofficialLeave.length})</h3>
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:18px;border:1px solid #fecaca;">
+        <thead><tr style="background:#fef2f2;text-align:left;font-size:11.5px;color:#991b1b;"><th style="padding:8px 10px;">Name</th><th style="padding:8px 10px;">Emp ID</th><th style="padding:8px 10px;">Role</th><th style="padding:8px 10px;">Status</th></tr></thead>
+        <tbody>${renderRows(unofficialLeave, "No unofficial leave today.", () => `<span style="color:#dc2626;font-weight:700;">Unofficial Leave</span>`)}</tbody>
+      </table>
+
+      <h3 style="margin:0 0 8px;font-size:14px;color:#7c3aed;">3. Delay Permission Requests (${permissionList.length})</h3>
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #ddd6fe;">
+        <thead><tr style="background:#f5f3ff;text-align:left;font-size:11.5px;color:#5b21b6;"><th style="padding:8px 10px;">Name</th><th style="padding:8px 10px;">Emp ID</th><th style="padding:8px 10px;">Role</th><th style="padding:8px 10px;">Permission</th></tr></thead>
+        <tbody>${renderRows(permissionList, "No permission requests today.", (r) => `<strong style="color:${r.permissionStatus === "accepted" ? "#16a34a" : "#7c3aed"};">${r.permissionStatus === "accepted" ? "Permission Accepted" : "Permission Asked"}</strong> · Until ${escapeHtml(r.permissionUntilDisplay || r.permissionUntil || "")}${r.permissionReason ? ` (${escapeHtml(r.permissionReason)})` : ""}`)}</tbody>
+      </table>
+    </div>
+  </div>`;
+
+  await mailer.sendMail({
+    from: `"Trend Code Technology Attendance" <${SMTP_USER}>`,
+    to: NOTIFY_EMAIL,
+    subject: `Today Absentees Report (${date}) — Official: ${officialLeave.length} | Unofficial: ${unofficialLeave.length} | Permission: ${permissionList.length}`,
+    html,
+  });
+  return { sent: true, officialCount: officialLeave.length, unofficialCount: unofficialLeave.length, permissionCount: permissionList.length };
+}
+
+async function sendDelayPermissionEmail({ member, date, untilDisplay, reason }) {
+  if (!mailer) return;
+  const html = `
+  <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;">
+    <div style="background:linear-gradient(135deg,#6d28d9 0%,#2563eb 100%);padding:18px 22px;color:#ffffff;">
+      <h2 style="margin:0;font-size:17px;">Delay Permission Request (${escapeHtml(date)})</h2>
+      <p style="margin:4px 0 0;font-size:12.5px;color:#ede9fe;">Action Required in Admin Attendance</p>
+    </div>
+    <div style="padding:18px 22px;font-size:14px;color:#1e293b;line-height:1.6;">
+      <p style="margin:0 0 10px;"><strong>${escapeHtml(member.name)}</strong> (<code>${escapeHtml(member.employeeId || "")}</code> · ${escapeHtml(member.role || member.type || "Team Member")}) has requested Delay Permission for today.</p>
+      <div style="background:#f5f3ff;border-left:4px solid #7c3aed;padding:10px 14px;border-radius:6px;margin-bottom:14px;">
+        <div><strong>Permission Until:</strong> ${escapeHtml(untilDisplay)}</div>
+        ${reason ? `<div><strong>Reason:</strong> ${escapeHtml(reason)}</div>` : ""}
+      </div>
+      <p style="margin:0;font-size:13px;color:#475569;">Please open <strong>Admin → Attendance</strong> to click <strong>Accept Permission</strong>. Until accepted, both Admin and Employee portals will display <em>Permission Asked</em>.</p>
+    </div>
+  </div>`;
+
+  await mailer.sendMail({
+    from: `"Trend Code Technology Attendance" <${SMTP_USER}>`,
+    to: NOTIFY_EMAIL,
+    subject: `Delay Permission Asked: ${member.name} (${member.employeeId || ""}) until ${untilDisplay}`,
+    html,
+  });
+}
+
 let __autoSyncPromise = null;
 async function syncAutoAttendanceRules() {
   if (__autoSyncPromise) return __autoSyncPromise;
   __autoSyncPromise = (async () => {
     const nowInfo = getLocalDateAndTimeIST();
     const DELAY_CUTOFF = 10 * 60 + 10; // 10:10 AM
+    const UNOFFICIAL_LEAVE_CUTOFF = 12 * 60; // 12:00 PM (Noon)
     const AUTO_LOGOUT_CUTOFF = 20 * 60; // 8:00 PM (20:00)
 
     const [members, records] = await Promise.all([
@@ -3497,8 +3602,11 @@ async function syncAutoAttendanceRules() {
       }
     });
 
-    // 1) After 10:10 AM (Mon–Sat): auto-mark active members who have not logged in yet as Delay
+    // 1) After 10:10 AM (Mon–Sat):
+    //    - 10:10 AM to 12:00 PM: auto-mark as Delay (late)
+    //    - After 12:00 PM: if still not logged in AND no active permission, mark as Unofficial Leave
     if (!nowInfo.isSunday && nowInfo.minutesOfDay > DELAY_CUTOFF) {
+      const pastNoon = nowInfo.minutesOfDay >= UNOFFICIAL_LEAVE_CUTOFF;
       for (const m of members) {
         if (m.active === false) continue;
         if (!todayMap.has(m.id)) {
@@ -3507,8 +3615,8 @@ async function syncAutoAttendanceRules() {
             date: nowInfo.date,
             month: nowInfo.month,
             memberId: m.id,
-            status: "late",
-            isDelay: true,
+            status: pastNoon ? "unofficial-leave" : "late",
+            isDelay: !pastNoon,
             isEarlyLogout: false,
             missedLogout: false,
             autoMarked: true,
@@ -3518,13 +3626,56 @@ async function syncAutoAttendanceRules() {
             checkOutDisplay: "",
             workedMinutes: 0,
             workedDisplay: "",
-            note: "Auto-marked Delay (not logged in by 10:10 AM)",
+            note: pastNoon
+              ? "Auto-marked Unofficial Leave (No login by 12:00 PM)"
+              : "Auto-marked Delay (not logged in by 10:10 AM)",
             markedBy: "auto-rule",
             createdAt: nowInfo.iso,
             updatedAt: nowInfo.iso,
           };
           nextRecords.unshift(autoRec);
           changed = true;
+        } else if (pastNoon) {
+          const recIdx = todayMap.get(m.id);
+          const existingRec = nextRecords[recIdx];
+          const hasPermission =
+            existingRec?.permissionStatus === "asked" || existingRec?.permissionStatus === "accepted";
+          if (
+            existingRec &&
+            existingRec.autoMarked &&
+            !existingRec.checkIn &&
+            existingRec.status === "late" &&
+            !hasPermission
+          ) {
+            nextRecords[recIdx] = {
+              ...existingRec,
+              status: "unofficial-leave",
+              isDelay: false,
+              note: "Auto-marked Unofficial Leave (No login by 12:00 PM)",
+              updatedAt: nowInfo.iso,
+            };
+            changed = true;
+          }
+        }
+      }
+    }
+
+    // 2) After 12:00 PM (Mon–Sat): send Today Absentees summary mail once per day
+    if (!nowInfo.isSunday && nowInfo.minutesOfDay >= UNOFFICIAL_LEAVE_CUTOFF && mailer) {
+      const metaList = await readList(FILES.attendanceMeta);
+      const alreadySent = metaList.some(
+        (item) => item?.id === "absentees-mail" && item?.date === nowInfo.date
+      );
+      if (!alreadySent) {
+        try {
+          await sendTodayAbsenteesEmail({ date: nowInfo.date, members, records: nextRecords });
+          const nextMeta = [
+            { id: "absentees-mail", date: nowInfo.date, sentAt: nowInfo.iso },
+            ...metaList.filter((item) => item?.id !== "absentees-mail"),
+          ];
+          await writeList(FILES.attendanceMeta, nextMeta);
+        } catch (err) {
+          console.error("[attendance] absentees summary mail failed:", err.message);
         }
       }
     }
@@ -4203,6 +4354,12 @@ app.post("/api/attendance/me/mark", requireMember, async (req, res) => {
       checkOutDisplay: prev?.checkOut ? formatTime12h(prev.checkOut) : "",
       isEarlyLogout: Boolean(prev?.isEarlyLogout),
       missedLogout: Boolean(prev?.missedLogout),
+      permissionStatus: prev?.permissionStatus || "",
+      permissionUntil: prev?.permissionUntil || "",
+      permissionUntilDisplay: prev?.permissionUntilDisplay || "",
+      permissionReason: prev?.permissionReason || "",
+      permissionAskedAt: prev?.permissionAskedAt || "",
+      permissionAcceptedAt: prev?.permissionAcceptedAt || "",
       note:
         note ||
         (prev && !prev.autoMarked ? prev.note : "") ||
@@ -4306,6 +4463,150 @@ app.post("/api/attendance/me/mark", requireMember, async (req, res) => {
     ok: true,
     message,
     record: nextRecord,
+  });
+});
+
+app.post("/api/attendance/me/permission", requireMember, async (req, res) => {
+  const untilTimeRaw = String(req.body?.untilTime || "").trim();
+  const reason = String(req.body?.reason || "").trim().slice(0, 250);
+  if (!/^\d{1,2}:\d{2}$/.test(untilTimeRaw)) {
+    return res.status(400).json({ error: "Please select a valid permission until time (HH:MM)." });
+  }
+  const [hh, mm] = untilTimeRaw.split(":").map(Number);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return res.status(400).json({ error: "Invalid permission time." });
+  }
+  const untilTime24 = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  const untilDisplay = formatTime12h(untilTime24);
+
+  const nowInfo = getLocalDateAndTimeIST();
+  const existing = await readList(FILES.attendance);
+  const idx = existing.findIndex(
+    (r) => r.date === nowInfo.date && r.memberId === req.member.id
+  );
+  const prev = idx >= 0 ? existing[idx] : null;
+  if (prev && !prev.autoMarked && prev.checkIn) {
+    return res.status(400).json({ error: "You have already logged in today." });
+  }
+
+  const nextRecord = {
+    id: prev?.id || `att-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    date: nowInfo.date,
+    month: nowInfo.month,
+    memberId: req.member.id,
+    status: "permission",
+    isDelay: false,
+    isEarlyLogout: false,
+    autoMarked: false,
+    checkIn: "",
+    checkInDisplay: "",
+    checkOut: "",
+    checkOutDisplay: "",
+    workedMinutes: 0,
+    workedDisplay: "",
+    permissionStatus: "asked",
+    permissionUntil: untilTime24,
+    permissionUntilDisplay: untilDisplay,
+    permissionReason: reason,
+    permissionAskedAt: nowInfo.iso,
+    permissionAcceptedAt: "",
+    note: `Permission Asked until ${untilDisplay}${reason ? ` · ${reason}` : ""}`,
+    portalLoginAt: nowInfo.iso,
+    markedBy: "self-portal",
+    createdAt: prev?.createdAt || nowInfo.iso,
+    updatedAt: nowInfo.iso,
+  };
+
+  if (idx >= 0) {
+    existing[idx] = nextRecord;
+  } else {
+    existing.unshift(nextRecord);
+  }
+  await writeList(FILES.attendance, existing);
+
+  // Notify admin email
+  sendDelayPermissionEmail({
+    member: req.member,
+    date: nowInfo.date,
+    untilDisplay,
+    reason,
+  }).catch((err) => console.error("[attendance] permission mail failed:", err.message));
+
+  res.json({
+    ok: true,
+    message: `Permission Asked until ${untilDisplay}! Waiting for Admin acceptance.`,
+    record: nextRecord,
+  });
+});
+
+app.post("/api/admin/attendance/permission", requireAdmin, async (req, res) => {
+  const memberId = String(req.body?.memberId || "").trim();
+  const date = String(req.body?.date || "").trim().slice(0, 10);
+  const decision = String(req.body?.decision || "").trim().toLowerCase();
+  if (!memberId || !date) {
+    return res.status(400).json({ error: "memberId and date are required." });
+  }
+  if (!["accepted", "rejected"].includes(decision)) {
+    return res.status(400).json({ error: "decision must be accepted or rejected." });
+  }
+
+  const nowInfo = getLocalDateAndTimeIST();
+  const existing = await readList(FILES.attendance);
+  const idx = existing.findIndex((r) => r.date === date && r.memberId === memberId);
+  if (idx === -1) {
+    return res.status(404).json({ error: "Attendance permission record not found." });
+  }
+
+  const prev = existing[idx];
+  const nextStatus =
+    decision === "accepted"
+      ? prev.checkIn
+        ? prev.status
+        : "permission"
+      : prev.checkIn
+      ? prev.status
+      : nowInfo.minutesOfDay >= 12 * 60
+      ? "unofficial-leave"
+      : "late";
+
+  const nextRecord = {
+    ...prev,
+    status: nextStatus,
+    permissionStatus: decision,
+    permissionAcceptedAt: decision === "accepted" ? nowInfo.iso : "",
+    permissionAcceptedBy: req.adminSession?.user || "admin",
+    note:
+      decision === "accepted"
+        ? `Permission Accepted (Until ${prev.permissionUntilDisplay || prev.permissionUntil || ""})${prev.permissionReason ? ` · ${prev.permissionReason}` : ""}`
+        : `Permission Rejected${prev.permissionReason ? ` · ${prev.permissionReason}` : ""}`,
+    updatedAt: nowInfo.iso,
+  };
+
+  existing[idx] = nextRecord;
+  await writeList(FILES.attendance, existing);
+
+  res.json({
+    ok: true,
+    message:
+      decision === "accepted"
+        ? `Permission Accepted (Until ${prev.permissionUntilDisplay || prev.permissionUntil || ""}).`
+        : "Permission Rejected.",
+    record: nextRecord,
+  });
+});
+
+app.post("/api/admin/attendance/send-absentees-mail", requireAdmin, async (req, res) => {
+  const nowInfo = getLocalDateAndTimeIST();
+  const targetDate = String(req.body?.date || nowInfo.date).trim().slice(0, 10);
+  const { members, records } = await syncAutoAttendanceRules();
+  const result = await sendTodayAbsenteesEmail({ date: targetDate, members, records });
+  if (!result?.sent) {
+    return res.status(400).json({ error: result?.reason || "Could not send absentees email." });
+  }
+  res.json({
+    ok: true,
+    message: `Sent Today Absentees Report (${targetDate}) to ${NOTIFY_EMAIL} (Official: ${result.officialCount}, Unofficial: ${result.unofficialCount}, Permission: ${result.permissionCount}).`,
+    ...result,
   });
 });
 

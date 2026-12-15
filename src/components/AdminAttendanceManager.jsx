@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { postAdminAttendancePermission, postAdminSendAbsenteesMail } from "../api.js";
 import AdminTablePagination, { useTablePage } from "./AdminTablePagination.jsx";
 import { buildAttendanceIndex } from "./adminAttendanceData.js";
 import useSpreadsheetAction from "./useSpreadsheetAction.js";
@@ -6,6 +7,8 @@ import useSpreadsheetAction from "./useSpreadsheetAction.js";
 const STATUS_OPTIONS = [
   { id: "present", label: "Present", short: "P", color: "#16a34a", bg: "#dcfce7" },
   { id: "late", label: "Delay", short: "D", color: "#d97706", bg: "#fef3c7" },
+  { id: "permission", label: "Permission", short: "PM", color: "#7c3aed", bg: "#ede9fe" },
+  { id: "unofficial-leave", label: "Unofficial Leave", short: "UL", color: "#dc2626", bg: "#fee2e2" },
   { id: "wfh", label: "WFH", short: "W", color: "#0284c7", bg: "#e0f2fe" },
   { id: "half-day", label: "Half Day", short: "HD", color: "#7c3aed", bg: "#ede9fe" },
   { id: "leave", label: "Leave", short: "LV", color: "#475569", bg: "#f1f5f9" },
@@ -279,6 +282,7 @@ export default function AdminAttendanceManager({
 
   const [successMsg, setSuccessMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [sendingAbsenteesMail, setSendingAbsenteesMail] = useState(false);
   const { spreadsheetBusy, runSpreadsheet } = useSpreadsheetAction(setErrorMsg);
 
   // Sync drafts whenever selectedDate or records change
@@ -299,6 +303,10 @@ export default function AdminAttendanceManager({
         missedLogout: Boolean(r.missedLogout),
         isEarlyLogout: Boolean(r.isEarlyLogout),
         isDelay: Boolean(r.isDelay || r.status === "late"),
+        permissionStatus: r.permissionStatus || "",
+        permissionUntil: r.permissionUntil || "",
+        permissionUntilDisplay: r.permissionUntilDisplay || "",
+        permissionReason: r.permissionReason || "",
       };
     });
     setDrafts(byMember);
@@ -996,6 +1004,45 @@ export default function AdminAttendanceManager({
     }
   };
 
+  const handlePermissionDecision = async (member, decision) => {
+    setSavingMemberId(member.id);
+    setErrorMsg("");
+    setSuccessMsg("");
+    try {
+      const res = await postAdminAttendancePermission({
+        memberId: member.id,
+        date: selectedDate,
+        decision,
+      });
+      if (res?.record) {
+        updateDraft(member.id, {
+          status: res.record.status,
+          permissionStatus: res.record.permissionStatus,
+          note: res.record.note,
+        });
+      }
+      setSuccessMsg(`${member.name}: ${res?.message || `Permission ${decision}`}`);
+    } catch (err) {
+      setErrorMsg(err.message || "Could not update permission status.");
+    } finally {
+      setSavingMemberId("");
+    }
+  };
+
+  const handleSendAbsenteesMail = async () => {
+    setSendingAbsenteesMail(true);
+    setErrorMsg("");
+    setSuccessMsg("");
+    try {
+      const res = await postAdminSendAbsenteesMail(selectedDate);
+      setSuccessMsg(res?.message || "Sent Today Absentees Report email.");
+    } catch (err) {
+      setErrorMsg(err.message || "Failed to send absentees email.");
+    } finally {
+      setSendingAbsenteesMail(false);
+    }
+  };
+
   return (
     <div className="finance-wrap">
       {/* Header + Group Tabs + View Controls */}
@@ -1158,7 +1205,8 @@ export default function AdminAttendanceManager({
               <i className="bi bi-cpu-fill me-1"></i> Auto-Engine Active
             </span>
             <span>Shift: <strong>10:00 AM – 06:00 PM</strong></span>
-            <span>&middot; Auto-Delay: <strong>&gt; 10:10 AM</strong> (Mon–Sat)</span>
+            <span>&middot; Delay: <strong>10:10 AM – 12:00 PM</strong></span>
+            <span>&middot; Unofficial Leave: <strong>&gt; 12:00 PM</strong></span>
             <span>&middot; Early Logout: <strong>&lt; 05:50 PM</strong></span>
             <span>&middot; Auto-Logout: <strong>08:00 PM</strong></span>
           </div>
@@ -1776,6 +1824,16 @@ export default function AdminAttendanceManager({
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
+                disabled={sendingAbsenteesMail}
+                onClick={handleSendAbsenteesMail}
+                title="Send Official Leave & Unofficial Leave summary email"
+              >
+                <i className="bi bi-envelope-paper me-1"></i>
+                {sendingAbsenteesMail ? "Sending Mail..." : "Send Absentees Mail"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
                 disabled={savingAll || !dailyFilteredMembers.length}
                 onClick={handleMarkAllPresent}
               >
@@ -1797,6 +1855,8 @@ export default function AdminAttendanceManager({
               { id: "all", label: `All (${filteredMembers.length})` },
               { id: "present", label: "Present" },
               { id: "late", label: "Delay" },
+              { id: "permission", label: "Permission" },
+              { id: "unofficial-leave", label: "Unofficial Leave" },
               { id: "early-logout", label: "Early Logout" },
               { id: "leave", label: "Leave" },
               { id: "absent", label: "Absent" },
@@ -1922,15 +1982,53 @@ export default function AdminAttendanceManager({
                           </div>
                           {activeMeta && (
                             <small style={{ fontSize: "11px", color: activeMeta.color, fontWeight: 700, display: "block", marginTop: 4 }}>
-                              {draft.autoMarked && !draft.checkIn ? "Auto-Marked" : "Saved"}: {activeMeta.label}
+                              {draft.autoMarked && !draft.checkIn ? "Auto-Marked" : "Saved"}:{" "}
+                              {draft.permissionStatus === "asked" && !draft.checkIn
+                                ? `Permission Asked (Until ${draft.permissionUntilDisplay || draft.permissionUntil})`
+                                : draft.permissionStatus === "accepted" && !draft.checkIn
+                                ? `Permission Accepted (Until ${draft.permissionUntilDisplay || draft.permissionUntil})`
+                                : activeMeta.label}
                               {draft.markedBy === "self-portal"
                                 ? " · Self Portal"
                                 : draft.markedBy === "auto-rule"
-                                ? " · Auto (10:10 AM)"
+                                ? " · Auto"
                                 : draft.markedBy
                                 ? " · Admin"
                                 : ""}
                             </small>
+                          )}
+                          {draft.permissionStatus === "asked" && (
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
+                              <span className="badge bg-secondary-subtle text-secondary" style={{ fontSize: "10.5px" }}>
+                                Permission Asked · Until {draft.permissionUntilDisplay || draft.permissionUntil}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                style={{ padding: "2px 8px", fontSize: "11px", background: "#16a34a", borderColor: "#16a34a" }}
+                                disabled={isSavingRow}
+                                onClick={() => handlePermissionDecision(m, "accepted")}
+                              >
+                                <i className="bi bi-check2-circle me-1"></i>Accept Permission
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm text-danger"
+                                style={{ padding: "2px 8px", fontSize: "11px", borderColor: "#fca5a5" }}
+                                disabled={isSavingRow}
+                                onClick={() => handlePermissionDecision(m, "rejected")}
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          )}
+                          {draft.permissionStatus === "accepted" && (
+                            <div style={{ marginTop: 6 }}>
+                              <span className="badge bg-success-subtle text-success" style={{ fontSize: "10.5px" }}>
+                                <i className="bi bi-patch-check-fill me-1"></i>
+                                Permission Accepted · Until {draft.permissionUntilDisplay || draft.permissionUntil}
+                              </span>
+                            </div>
                           )}
                         </td>
                         <td>

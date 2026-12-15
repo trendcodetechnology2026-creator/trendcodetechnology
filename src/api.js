@@ -364,6 +364,18 @@ export const postMarkAttendance = (data) =>
     body: JSON.stringify(data),
   });
 
+export const postAdminAttendancePermission = (data) =>
+  request("/api/admin/attendance/permission", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+
+export const postAdminSendAbsenteesMail = (date) =>
+  request("/api/admin/attendance/send-absentees-mail", {
+    method: "POST",
+    body: JSON.stringify({ date }),
+  });
+
 // ---------- Employee / Intern Attendance Portal ----------
 const MEMBER_TOKEN_KEY = "tct-member-token";
 const MEMBER_USER_KEY = "tct-member-user";
@@ -447,6 +459,12 @@ export const getMemberMe = () => memberRequest("/api/attendance/me");
 
 export const postMemberMarkAttendance = (payload) =>
   memberRequest("/api/attendance/me/mark", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const postMemberAskPermission = (payload) =>
+  memberRequest("/api/attendance/me/permission", {
     method: "POST",
     body: JSON.stringify(payload),
   });

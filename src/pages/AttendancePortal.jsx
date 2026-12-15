@@ -7,6 +7,7 @@ import {
   postMemberChangePassword,
   postMemberLogin,
   postMemberLogout,
+  postMemberAskPermission,
   postMemberMarkAttendance,
   postMemberWorkReport,
   setMemberSession,
@@ -15,6 +16,8 @@ import {
 const STATUS_BADGE = {
   present: { label: "Present", color: "#16a34a", bg: "#dcfce7" },
   late: { label: "Delay", color: "#d97706", bg: "#fef3c7" },
+  "unofficial-leave": { label: "Unofficial Leave", color: "#dc2626", bg: "#fee2e2" },
+  permission: { label: "Permission", color: "#7c3aed", bg: "#ede9fe" },
   wfh: { label: "WFH", color: "#0284c7", bg: "#e0f2fe" },
   "half-day": { label: "Half Day", color: "#7c3aed", bg: "#ede9fe" },
   leave: { label: "Leave", color: "#475569", bg: "#f1f5f9" },
@@ -102,6 +105,10 @@ export default function AttendancePortal() {
   // Attendance action state
   const [leaveNote, setLeaveNote] = useState("");
   const [marking, setMarking] = useState(false);
+  const [showPermBox, setShowPermBox] = useState(false);
+  const [permUntil, setPermUntil] = useState("15:00");
+  const [permReason, setPermReason] = useState("");
+  const [askingPerm, setAskingPerm] = useState(false);
   const [actionMsg, setActionMsg] = useState("");
   const [actionErr, setActionErr] = useState("");
   const [liveClock, setLiveClock] = useState(() =>
@@ -271,6 +278,31 @@ export default function AttendancePortal() {
       setActionErr(err.message || "Could not update attendance.");
     } finally {
       setMarking(false);
+    }
+  };
+
+  const handleAskPermission = async (e) => {
+    e.preventDefault();
+    if (!permUntil) {
+      setActionErr("Please select until what time you need delay permission.");
+      return;
+    }
+    setAskingPerm(true);
+    setActionMsg("");
+    setActionErr("");
+    try {
+      const res = await postMemberAskPermission({
+        untilTime: permUntil,
+        reason: permReason.trim(),
+      });
+      if (res?.record) setTodayRecord(res.record);
+      setActionMsg(res?.message || "Permission Asked! Waiting for Admin acceptance.");
+      setShowPermBox(false);
+      await loadPortal();
+    } catch (err) {
+      setActionErr(err.message || "Could not submit delay permission request.");
+    } finally {
+      setAskingPerm(false);
     }
   };
 
@@ -772,7 +804,12 @@ export default function AttendancePortal() {
             >
               <strong style={{ color: todayBadge.color, fontSize: "14px" }}>
                 <i className="bi bi-patch-check-fill me-2"></i>
-                Today&apos;s Status: {todayBadge.label}
+                Today&apos;s Status:{" "}
+                {todayRecord.permissionStatus === "accepted" && !todayRecord.checkIn
+                  ? `Permission Accepted${todayRecord.permissionUntilDisplay ? ` (Until ${todayRecord.permissionUntilDisplay})` : ""}`
+                  : todayRecord.permissionStatus === "asked" && !todayRecord.checkIn
+                  ? `Permission Asked${todayRecord.permissionUntilDisplay ? ` (Until ${todayRecord.permissionUntilDisplay})` : ""}`
+                  : todayBadge.label}
                 {todayRecord.isEarlyLogout ? " · Early Logout" : ""}
               </strong>
               <span style={{ fontSize: "13px", color: "#1e293b", fontWeight: 600 }}>
@@ -906,6 +943,112 @@ export default function AttendancePortal() {
               onChange={(e) => setLeaveNote(e.target.value)}
             />
           </div>
+
+          {/* Delay Permission Request Section (shown before login/leave) */}
+          {!isCheckedInToday && !isLeaveToday && !isHalfDayToday && (
+            <div
+              style={{
+                marginTop: 16,
+                padding: "14px 16px",
+                borderRadius: 12,
+                background:
+                  todayRecord?.permissionStatus === "accepted"
+                    ? "#ecfdf5"
+                    : todayRecord?.permissionStatus === "asked"
+                    ? "#f5f3ff"
+                    : "#f8fafc",
+                border:
+                  todayRecord?.permissionStatus === "accepted"
+                    ? "1.5px solid #6ee7b7"
+                    : todayRecord?.permissionStatus === "asked"
+                    ? "1.5px solid #c4b5fd"
+                    : "1px solid #e2e8f0",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+                <div>
+                  <strong style={{ fontSize: "13.5px", color: "#0f172a" }}>
+                    <i className="bi bi-clock-history text-primary me-2"></i>
+                    {todayRecord?.permissionStatus === "accepted"
+                      ? `Permission Accepted (Until ${todayRecord.permissionUntilDisplay || todayRecord.permissionUntil})`
+                      : todayRecord?.permissionStatus === "asked"
+                      ? `Permission Asked (Until ${todayRecord.permissionUntilDisplay || todayRecord.permissionUntil}) — Pending Admin Acceptance`
+                      : "Coming Late Today? Ask Delay Permission"}
+                  </strong>
+                  <div style={{ fontSize: "12px", color: "#64748b", marginTop: 2 }}>
+                    {todayRecord?.permissionStatus === "accepted"
+                      ? "Your delay permission is approved. Tap to Login when you arrive."
+                      : todayRecord?.permissionStatus === "asked"
+                      ? "Admin has been notified by email. Status will update to Permission Accepted once approved."
+                      : "Without permission, no login after 12:00 PM is automatically marked Unofficial Leave."}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setShowPermBox((v) => !v)}
+                >
+                  <i className="bi bi-send-check me-1"></i>
+                  {showPermBox
+                    ? "Close"
+                    : todayRecord?.permissionStatus === "asked"
+                    ? "Update Permission Time"
+                    : "Ask Permission"}
+                </button>
+              </div>
+
+              {showPermBox && (
+                <form onSubmit={handleAskPermission} style={{ marginTop: 12, paddingTop: 12, borderTop: "1px dashed #cbd5e1" }}>
+                  <div style={{ marginBottom: 8 }}>
+                    <label className="form-label" style={{ fontSize: "12px", marginBottom: 6 }}>
+                      Permission Until What Time?
+                    </label>
+                    <div className="admin-preset-pills" style={{ marginBottom: 8 }}>
+                      {[
+                        { val: "12:30", label: "12:30 PM" },
+                        { val: "13:00", label: "01:00 PM" },
+                        { val: "14:00", label: "02:00 PM" },
+                        { val: "15:00", label: "03:00 PM" },
+                        { val: "16:00", label: "04:00 PM" },
+                        { val: "17:00", label: "05:00 PM" },
+                      ].map((p) => (
+                        <button
+                          key={p.val}
+                          type="button"
+                          className={`admin-preset-pill ${permUntil === p.val ? "active" : ""}`}
+                          onClick={() => setPermUntil(p.val)}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <input
+                      type="time"
+                      className="form-control form-control-sm"
+                      style={{ width: 150 }}
+                      value={permUntil}
+                      onChange={(e) => setPermUntil(e.target.value)}
+                      required
+                    />
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      style={{ flex: 1, minWidth: 200 }}
+                      placeholder="Reason for coming late (optional)..."
+                      value={permReason}
+                      onChange={(e) => setPermReason(e.target.value)}
+                    />
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={askingPerm}>
+                      <i className="bi bi-send-fill me-1"></i>
+                      {askingPerm ? "Sending..." : "Ask Permission"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Today's Work Report: Afternoon & Evening + Links */}
