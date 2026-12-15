@@ -224,6 +224,12 @@ export const postAcceptOffer = (token, data) =>
     body: JSON.stringify(data),
   });
 
+export const postRejectOffer = (token, data) =>
+  request(`/api/offers/reject/${encodeURIComponent(token)}`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+
 // ---------- Advertisement & Popup APIs ----------
 export const getAds = (params = {}) => {
   const q = new URLSearchParams();

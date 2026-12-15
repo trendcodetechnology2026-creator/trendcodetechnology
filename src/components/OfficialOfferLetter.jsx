@@ -26,6 +26,8 @@ export function OfficialOfferLetterPaper({
   termsContent = "",
   accepted = false,
   acceptedAt = "",
+  rejected = false,
+  rejectedAt = "",
   isOngoing = true,
   field = "your domain",
   showWatermark = true,
@@ -65,6 +67,9 @@ export function OfficialOfferLetterPaper({
       : [];
   const acceptedDateLabel = acceptedAt
     ? new Date(acceptedAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
+    : "";
+  const rejectedDateLabel = rejectedAt
+    ? new Date(rejectedAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
     : "";
 
   return (
@@ -144,6 +149,47 @@ export function OfficialOfferLetterPaper({
               }}
             >
               {acceptedDateLabel}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Large Prominent Center "REJECTED" Watermark Stamp */}
+      {rejected && !accepted && (
+        <div
+          style={{
+            position: "absolute",
+            top: "50%",
+            left: "50%",
+            transform: "translate(-50%, -50%) rotate(-18deg)",
+            fontSize: "clamp(2.8rem, 8.5vw, 4.8rem)",
+            fontWeight: 900,
+            letterSpacing: "clamp(6px, 2vw, 14px)",
+            color: "rgba(220, 38, 38, 0.24)",
+            textTransform: "uppercase",
+            border: "5px solid rgba(220, 38, 38, 0.36)",
+            padding: "10px 32px",
+            borderRadius: "16px",
+            pointerEvents: "none",
+            zIndex: 4,
+            userSelect: "none",
+            whiteSpace: "nowrap",
+            textAlign: "center",
+            boxShadow: "0 0 32px rgba(220, 38, 38, 0.08)",
+            background: "rgba(254, 226, 226, 0.16)",
+          }}
+        >
+          REJECTED
+          {rejectedDateLabel && (
+            <div
+              style={{
+                fontSize: "0.95rem",
+                letterSpacing: "2px",
+                marginTop: 2,
+                color: "rgba(185, 28, 28, 0.6)",
+              }}
+            >
+              {rejectedDateLabel}
             </div>
           )}
         </div>

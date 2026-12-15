@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getOfferByAcceptToken, postAcceptOffer } from "../api.js";
+import { getOfferByAcceptToken, postAcceptOffer, postRejectOffer } from "../api.js";
 import { OfficialOfferLetterPaper } from "../components/OfficialOfferLetter.jsx";
 
 export default function OfferAccept() {
@@ -10,6 +10,9 @@ export default function OfferAccept() {
   const [error, setError] = useState("");
   const [agreed, setAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [showRejectBox, setShowRejectBox] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejecting, setRejecting] = useState(false);
   const [successMsg, setSuccessMsg] = useState("");
 
   useEffect(() => {
@@ -30,6 +33,7 @@ export default function OfferAccept() {
   }, [token]);
 
   const isAccepted = String(offer?.status || "").toLowerCase() === "accepted";
+  const isRejected = String(offer?.status || "").toLowerCase() === "rejected";
 
   const handleAccept = async (e) => {
     e.preventDefault();
@@ -51,6 +55,30 @@ export default function OfferAccept() {
       setError(err.message || "Could not accept offer letter. Please try again.");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleReject = async () => {
+    setError("");
+    setRejecting(true);
+    try {
+      const res = await postRejectOffer(token, { reason: rejectReason.trim() });
+      setOffer((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: res.status || "Rejected",
+              rejectedAt: res.rejectedAt || new Date().toISOString(),
+              rejectReason: res.rejectReason || rejectReason.trim(),
+            }
+          : prev
+      );
+      setShowRejectBox(false);
+      setSuccessMsg(res.message || "Offer Letter declined.");
+    } catch (err) {
+      setError(err.message || "Could not decline offer letter. Please try again.");
+    } finally {
+      setRejecting(false);
     }
   };
 
@@ -95,6 +123,29 @@ export default function OfferAccept() {
               </div>
             )}
 
+            {isRejected && (
+              <div className="banner err" style={{ marginBottom: 18, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+                <span>
+                  <i className="bi bi-x-octagon-fill me-2"></i>
+                  <strong>Offer Declined / Rejected.</strong>{" "}
+                  {offer.rejectReason ? `Reason: ${offer.rejectReason}` : "You have declined this offer letter."}
+                </span>
+                {offer.rejectedAt && (
+                  <span style={{ fontSize: "12.5px", fontWeight: 600 }}>
+                    Declined on{" "}
+                    {new Date(offer.rejectedAt).toLocaleString("en-IN", {
+                      day: "2-digit",
+                      month: "short",
+                      year: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: true,
+                    })}
+                  </span>
+                )}
+              </div>
+            )}
+
             {error && (
               <div className="banner err" style={{ marginBottom: 16 }}>
                 <i className="bi bi-exclamation-triangle-fill me-2"></i> {error}
@@ -126,9 +177,11 @@ export default function OfferAccept() {
               termsContent={offer.termsContent || ""}
               accepted={isAccepted}
               acceptedAt={offer.acceptedAt || ""}
+              rejected={isRejected}
+              rejectedAt={offer.rejectedAt || ""}
             />
 
-            {!isAccepted && (
+            {!isAccepted && !isRejected && (
               <form
                 onSubmit={handleAccept}
                 className="admin-offer-card"
@@ -136,10 +189,10 @@ export default function OfferAccept() {
               >
                 <h4 style={{ margin: "0 0 8px", fontSize: "1.1rem", fontWeight: 800, color: "#0f172a" }}>
                   <i className="bi bi-check2-square text-success me-2"></i>
-                  Accept Your Official Offer Letter
+                  Respond to Your Official Offer Letter
                 </h4>
                 <p style={{ margin: "0 0 14px", fontSize: "13.5px", color: "#475569" }}>
-                  Ref: <code>{offer.refId}</code> &middot; Please review the Terms &amp; Conditions above before accepting.
+                  Ref: <code>{offer.refId}</code> &middot; Please review the Terms &amp; Conditions above before accepting or declining.
                 </p>
 
                 <label
@@ -164,22 +217,77 @@ export default function OfferAccept() {
                     style={{ marginTop: 3, width: 17, height: 17 }}
                   />
                   <span>
-                    I, <strong>{offer.candidateName}</strong>, have read and agree to all Terms &amp; Conditions of this Offer Letter, including the 1-month prior relieving notice &amp; notice-period salary hold policy and submission of original certificates upon acceptance.
+                    I, <strong>{offer.candidateName}</strong>, have read and agree to all Terms &amp; Conditions of this Offer Letter, including the mandatory 1-month notice period, 2-month salary freeze/release policy, and original certificate submission upon acceptance.
                   </span>
                 </label>
 
-                <button
-                  type="submit"
-                  className="btn btn-primary btn-lg"
-                  disabled={submitting}
-                  style={{
-                    background: "linear-gradient(135deg, #16a34a 0%, #059669 100%)",
-                    borderColor: "#16a34a",
-                  }}
-                >
-                  <i className="bi bi-patch-check-fill me-2"></i>
-                  {submitting ? "Submitting Acceptance…" : "Accept Job Offer Letter"}
-                </button>
+                <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-lg"
+                    disabled={submitting || rejecting}
+                    style={{
+                      background: "linear-gradient(135deg, #16a34a 0%, #059669 100%)",
+                      borderColor: "#16a34a",
+                    }}
+                  >
+                    <i className="bi bi-patch-check-fill me-2"></i>
+                    {submitting ? "Submitting Acceptance…" : "Accept Job Offer Letter"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-lg text-danger"
+                    disabled={submitting || rejecting}
+                    style={{ borderColor: "#fca5a5" }}
+                    onClick={() => setShowRejectBox((v) => !v)}
+                  >
+                    <i className="bi bi-x-circle me-2"></i>
+                    Decline / Reject Offer
+                  </button>
+                </div>
+
+                {showRejectBox && (
+                  <div
+                    style={{
+                      marginTop: 16,
+                      padding: 14,
+                      borderRadius: 10,
+                      background: "#fef2f2",
+                      border: "1px solid #fecaca",
+                    }}
+                  >
+                    <label className="form-label" style={{ color: "#991b1b" }}>
+                      Reason for declining (Optional)
+                    </label>
+                    <textarea
+                      className="form-control"
+                      rows={2}
+                      placeholder="Optional note / reason..."
+                      value={rejectReason}
+                      onChange={(e) => setRejectReason(e.target.value)}
+                      style={{ marginBottom: 10 }}
+                    />
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ background: "#dc2626", borderColor: "#dc2626" }}
+                        disabled={rejecting}
+                        onClick={handleReject}
+                      >
+                        {rejecting ? "Declining…" : "Confirm Reject Offer"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => setShowRejectBox(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </form>
             )}
           </>

@@ -1176,11 +1176,12 @@ async function sendOfferLetterEmail({
               </table>
             </td>
             <td valign="top" align="right" style="width: 44%; font-size: 11px; line-height: 1.5; color: #475569;">
-              <strong style="color: #0f172a; font-size: 11.5px;">TREND CODE TECHNOLOGY</strong><br>
-              No: 91A, Ponnusamy Gounder Street,<br>
-              Sanganoor Main Road, Rathinapuri,<br>
-              Ganapathy, Coimbatore - 641006.<br>
-              info@tctechs.in &middot; +91 9384847922
+              No.215, Second Floor, Sakthi Nagar<br>
+              Near ICICI Bank, Ganapathy,<br>
+              Coimbatore - 641006<br>
+              <strong style="color: #0f172a;">Mob: 9384847922</strong><br>
+              Email: trendcodetechnology@gmail.com<br>
+              Web: <a href="https://tctechs.in/" style="color: #0284c7; text-decoration: none;">https://tctechs.in/</a>
             </td>
           </tr>
         </table>
@@ -2540,79 +2541,146 @@ app.post("/api/admin/offers/send", requireAdmin, async (req, res) => {
 });
 
 app.get("/api/offers/accept/:token", async (req, res) => {
-  const token = String(req.params.token || "").trim();
-  if (!token) return res.status(400).json({ error: "Offer token is required." });
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!token) return res.status(400).json({ error: "Offer token is required." });
 
-  const list = await readList(FILES.offers);
-  const found = list.find((o) => String(o.acceptToken || "").trim() === token);
-  if (!found) {
-    return res.status(404).json({ error: "Offer letter not found or link has expired." });
+    const list = await readList(FILES.offers);
+    const found = list.find((o) => String(o.acceptToken || "").trim() === token);
+    if (!found) {
+      return res.status(404).json({ error: "Offer letter not found or link has expired." });
+    }
+
+    res.json({
+      ok: true,
+      offer: {
+        id: found.id,
+        refId: found.refId,
+        offerType: found.offerType || "work",
+        candidateName: found.candidateName,
+        salutation: found.salutation || "Mr./Ms.",
+        role: found.role,
+        field: found.field,
+        startDate: found.startDate,
+        endDate: found.endDate || "",
+        durationMonths: found.durationMonths || null,
+        probationMonths: found.probationMonths || 0,
+        probationEndDate: found.probationEndDate || "",
+        probationContent: found.probationContent || "",
+        compensation: found.compensation || "",
+        termsContent: found.termsContent || "",
+        status: found.status || "Pending",
+        acceptedAt: found.acceptedAt || "",
+        rejectedAt: found.rejectedAt || "",
+        rejectReason: found.rejectReason || "",
+        createdAt: found.createdAt,
+      },
+    });
+  } catch (err) {
+    console.error("[offer] accept lookup failed:", err.message);
+    res.status(500).json({ error: "Could not load offer letter." });
   }
-
-  res.json({
-    ok: true,
-    offer: {
-      id: found.id,
-      refId: found.refId,
-      offerType: found.offerType || "work",
-      candidateName: found.candidateName,
-      salutation: found.salutation || "Mr./Ms.",
-      role: found.role,
-      field: found.field,
-      startDate: found.startDate,
-      endDate: found.endDate || "",
-      durationMonths: found.durationMonths || null,
-      probationMonths: found.probationMonths || 0,
-      probationEndDate: found.probationEndDate || "",
-      probationContent: found.probationContent || "",
-      compensation: found.compensation || "",
-      termsContent: found.termsContent || "",
-      status: found.status || "Pending",
-      acceptedAt: found.acceptedAt || "",
-      createdAt: found.createdAt,
-    },
-  });
 });
 
 app.post("/api/offers/accept/:token", async (req, res) => {
-  const token = String(req.params.token || "").trim();
-  if (!token) return res.status(400).json({ error: "Offer token is required." });
-  if (!req.body?.agreed) {
-    return res.status(400).json({ error: "Please confirm that you agree to the Offer Letter Terms & Conditions." });
-  }
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!token) return res.status(400).json({ error: "Offer token is required." });
+    if (!req.body?.agreed) {
+      return res.status(400).json({ error: "Please confirm that you agree to the Offer Letter Terms & Conditions." });
+    }
 
-  const list = await readList(FILES.offers);
-  const idx = list.findIndex((o) => String(o.acceptToken || "").trim() === token);
-  if (idx === -1) {
-    return res.status(404).json({ error: "Offer letter not found or link has expired." });
-  }
+    const list = await readList(FILES.offers);
+    const idx = list.findIndex((o) => String(o.acceptToken || "").trim() === token);
+    if (idx === -1) {
+      return res.status(404).json({ error: "Offer letter not found or link has expired." });
+    }
 
-  const current = list[idx];
-  if (String(current.status || "").toLowerCase() === "accepted") {
-    return res.json({
-      ok: true,
-      alreadyAccepted: true,
-      message: "You have already accepted this Offer Letter.",
+    const current = list[idx];
+    const currentStatus = String(current.status || "").toLowerCase();
+    if (currentStatus === "accepted") {
+      return res.json({
+        ok: true,
+        alreadyAccepted: true,
+        message: "You have already accepted this Offer Letter.",
+        status: "Accepted",
+        acceptedAt: current.acceptedAt,
+      });
+    }
+    if (currentStatus === "rejected") {
+      return res.status(409).json({ error: "This Offer Letter was already declined/rejected." });
+    }
+
+    const now = new Date().toISOString();
+    list[idx] = {
+      ...current,
       status: "Accepted",
-      acceptedAt: current.acceptedAt,
+      acceptedAt: now,
+      acceptedIp: clientIp(req),
+    };
+    await writeList(FILES.offers, list);
+
+    res.json({
+      ok: true,
+      message: "Congratulations! Offer Letter accepted successfully.",
+      status: "Accepted",
+      acceptedAt: now,
     });
+  } catch (err) {
+    console.error("[offer] accept failed:", err.message);
+    res.status(500).json({ error: "Could not accept offer letter. Please try again." });
   }
+});
 
-  const now = new Date().toISOString();
-  list[idx] = {
-    ...current,
-    status: "Accepted",
-    acceptedAt: now,
-    acceptedIp: getClientIp(req),
-  };
-  await writeList(FILES.offers, list);
+app.post("/api/offers/reject/:token", async (req, res) => {
+  try {
+    const token = String(req.params.token || "").trim();
+    if (!token) return res.status(400).json({ error: "Offer token is required." });
 
-  res.json({
-    ok: true,
-    message: "Congratulations! Offer Letter accepted successfully.",
-    status: "Accepted",
-    acceptedAt: now,
-  });
+    const list = await readList(FILES.offers);
+    const idx = list.findIndex((o) => String(o.acceptToken || "").trim() === token);
+    if (idx === -1) {
+      return res.status(404).json({ error: "Offer letter not found or link has expired." });
+    }
+
+    const current = list[idx];
+    const currentStatus = String(current.status || "").toLowerCase();
+    if (currentStatus === "accepted") {
+      return res.status(409).json({ error: "This Offer Letter was already accepted." });
+    }
+    if (currentStatus === "rejected") {
+      return res.json({
+        ok: true,
+        alreadyRejected: true,
+        message: "This Offer Letter has already been declined.",
+        status: "Rejected",
+        rejectedAt: current.rejectedAt,
+        rejectReason: current.rejectReason || "",
+      });
+    }
+
+    const reason = String(req.body?.reason || "").trim().slice(0, 500);
+    const now = new Date().toISOString();
+    list[idx] = {
+      ...current,
+      status: "Rejected",
+      rejectedAt: now,
+      rejectReason: reason,
+      rejectedIp: clientIp(req),
+    };
+    await writeList(FILES.offers, list);
+
+    res.json({
+      ok: true,
+      message: "Offer Letter declined.",
+      status: "Rejected",
+      rejectedAt: now,
+      rejectReason: reason,
+    });
+  } catch (err) {
+    console.error("[offer] reject failed:", err.message);
+    res.status(500).json({ error: "Could not decline offer letter. Please try again." });
+  }
 });
 
 app.delete("/api/admin/offers/:id?", requireAdmin, async (req, res) => {

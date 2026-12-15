@@ -2121,6 +2121,17 @@ function AdminOfferSender({
                               </div>
                             )}
                           </div>
+                        ) : String(o.status || "").toLowerCase() === "rejected" ? (
+                          <div>
+                            <span className="badge bg-danger-subtle text-danger fw-bold px-2 py-1 rounded-pill">
+                              <i className="bi bi-x-octagon-fill me-1"></i> Rejected
+                            </span>
+                            {o.rejectReason && (
+                              <div className="admin-note" style={{ marginTop: 3, fontSize: "11px", maxWidth: 160 }} title={o.rejectReason}>
+                                {o.rejectReason}
+                              </div>
+                            )}
+                          </div>
                         ) : (
                           <span className="badge bg-warning-subtle text-warning-emphasis fw-bold px-2 py-1 rounded-pill">
                             <i className="bi bi-hourglass-split me-1"></i> {o.status || "Pending"}
@@ -2219,6 +2230,8 @@ function AdminOfferSender({
                 termsContent={viewModalOffer.termsContent || ""}
                 accepted={String(viewModalOffer.status || "").toLowerCase() === "accepted"}
                 acceptedAt={viewModalOffer.acceptedAt || ""}
+                rejected={String(viewModalOffer.status || "").toLowerCase() === "rejected"}
+                rejectedAt={viewModalOffer.rejectedAt || ""}
                 date={fmtDate(viewModalOffer.createdAt)}
                 isOngoing={true}
                 style={{
