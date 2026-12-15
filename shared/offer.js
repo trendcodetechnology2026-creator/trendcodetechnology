@@ -93,8 +93,9 @@ export function buildDefaultJobTerms({ compensation = "" } = {}) {
 
   return [
     salaryLine,
-    `2. Notice Period & Salary Hold Policy: Before relieving/resigning from Trend Code Technology, you must formally inform the company at least 1 month (30 days) in advance in writing. That 1-month notice period salary will be frozen/held and released only upon successful completion of the notice period, proper handover, and formal relieving clearance.`,
-    `3. Original Certificate Submission: Upon accepting this Job Offer Letter, you must submit your original educational and/or experience certificates to the company on or before joining for official verification and record.`,
+    `2. Mandatory 1-Month Notice Period & 2-Month Salary Freeze: Before relieving/resigning from Trend Code Technology, you must submit formal written notice and serve a mandatory one (1) month (30 days) notice period. Upon submitting notice, both the salary for the month in which notice is given and the 1-month notice period salary (2 months' salary in total) will be frozen/held, and will be released only after successful completion of the full notice period, proper work handover, and formal relieving clearance.`,
+    `3. Early Exit / Incomplete Notice Policy: If you leave or discontinue service before completing the mandatory 1-month notice period (or exit without prior notice), the frozen 2 months' salary (current/preceding month and notice period month) will be forfeited and will not be paid, and your submitted original certificates and relieving documents will not be released.`,
+    `4. Original Certificate Submission: Upon accepting this Job Offer Letter, you must submit your original educational and/or experience certificates to the company on or before joining for verification and safekeeping; they will be returned upon formal relieving after completing the notice period.`,
   ].join("\n");
 }
 
